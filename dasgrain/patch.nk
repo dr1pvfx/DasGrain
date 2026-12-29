@@ -1,0 +1,58 @@
+push $DGheld
+  Expression {
+   channel0 {none none none rgba.alpha}
+   expr0 1
+   channel1 none
+   channel2 none
+   channel3 none
+   name UnitWeight
+   xpos -390
+   ypos 360
+  }
+  Crop {
+   box {{"max(ceil(parent.box.x),NoTimeBlur1.bbox.x)"} {"max(ceil(parent.box.y),NoTimeBlur1.bbox.y)"} {"min(floor(parent.box.r),NoTimeBlur1.bbox.r)"} {"min(floor(parent.box.t),NoTimeBlur1.bbox.t)"}}
+   reformat true
+   name SourceArea
+   xpos -390
+   ypos 480
+  }
+  Reformat {
+   type "to box"
+   box_width 1
+   box_height 1
+   box_fixed true
+   resize distort
+   filter cubic
+   name SourceMean
+   xpos -390
+   ypos 610
+  }
+push $DGheld
+  BlinkScript {
+   inputs 2
+   ProgramGroup 1
+   KernelDescription @DESCRIPTION@
+   kernelSource @SOURCE@
+   rebuild ""
+   PatchScatter_box {{SourceArea.box.x} {SourceArea.box.y} {SourceArea.box.r} {SourceArea.box.t}}
+   PatchScatter_aspect {{pixel_aspect}}
+   PatchScatter_cellSize {{parent.cell_size}}
+   PatchScatter_feather {{parent.edge_blend_size}}
+   PatchScatter_distortion {{parent.amplitude}}
+   PatchScatter_waveSize {{parent.frequency}}
+   PatchScatter_patternSeed {{"(floor(frame) + (parent.parent.stereo == 2 ? \[lsearch \[value root.views] \[view]] / 2 : 0)) * 5"}}
+   PatchScatter_offsetView {{VoroNoise.VoroNoise_viewOffset}}
+   PatchScatter_overlay {{parent.overlay_pattern}}
+   rebuild_finalise ""
+   useGPUIfAvailable {{VoroNoise.useGPUIfAvailable}}
+   name PatchScatter
+   xpos -236
+   ypos 720
+  }
+  Switch {
+   inputs 2
+   which {{"parent.parent.scatter_mode == 0 ? 0 : 1"}}
+   name Pattern
+   xpos 180
+   ypos 806
+  }

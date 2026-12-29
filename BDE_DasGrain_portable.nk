@@ -1,0 +1,1599 @@
+Group {
+ name BDE_DasGrain
+ help "DasGrain makes regraining as simple as clicking a few buttons.\n\nFollow the steps in the Help tab and you'll have a perfect regrain in no time!"
+ onCreate "nuke.thisNode()\['box'].setFlag(nuke.NO_ANIMATION)"
+ knobChanged "def _bde_grain_changed(node, knob):\n    if knob.name() == 'box':\n        node\['sample_frame'].setValue(nuke.frame())\n    elif knob.name() == 'scatter':\n        node\['divider04'].setVisible(not knob.value())\n        node\['divider05'].setVisible(knob.value())\n_bde_grain_changed(nuke.thisNode(), nuke.thisKnob())"
+ tile_color 0x7f7f7fff
+ selected true
+ addUserKnob {20 DasGrain_tab l DasGrain}
+ addUserKnob {41 output t "<strong>regrained comp</strong> it is what it sais\n<strong>plate grain</strong> plate minus degrained plate\n<strong>normalised grain</strong> check if the normalization worked. It should be as even as possible. This is what you want to output if you want to prerender a grain plate. Later you can plug it into the <i>external grain</i> input of another DasGrain\n<strong>adapted grain</strong> check if the adaptation worked. Output this if you want to further manipulate the grain (who knows what the sup is gonna come up with...). After, simply plus it to your comp (at that point the comp has to be in the <i>camera</i> colorspace, as set in the <i>Analyze</i> tab).\n<strong>grain QC</strong> check if voronoi seams are visible (&#8594; edgeblend), or the scattered grain looks different to the original plate grain (&#8594; maybe bad sample area or wrong luminance degrain amount)" T Output.output}
+ addUserKnob {4 meta l "metadata from" t "Chances are you want to use the metadata from the plate, but who am I to assume :)" M {COMP PLATE}}
+ addUserKnob {26 spacer01_1 l " " T " "}
+ addUserKnob {20 GrainGroupBegin l "" +STARTLINE n -2}
+ addUserKnob {20 Analyze_tab l Analyze}
+ addUserKnob {26 text l <strong>Colorspace}
+ addUserKnob {41 project_colorspace l project t "set this to the project color space" T OCIOColorSpace1.in_colorspace}
+ addUserKnob {22 python_button l "What's this all about?" -STARTLINE T "nuke.message(\"Regraining in other color spaces than the camera native linear space can lead to unexpected behaviour.\\n\\nFor example converting Alexa plates to ACEScg might introduce negative values due to ACEScg's smaller gamut. In that case converting back to ARRI Linear ALEXA Wide Gamut will probably help.\\nJust set <i>project</i> to ACEScg and <i>camera</i> to ARRI Linear ALEXA Wide Gamut.\\n\\nThis might be transferable to other cameras, but I've only tested with Alexas.\\n---------\\nBypass by setting both knobs to the same value.\")"}
+ addUserKnob {41 camera_colorspace l camera t "set this to the camera native linear space" T OCIOColorSpace1.out_colorspace}
+ addUserKnob {26 text_2 l " " T " "}
+ addUserKnob {26 level l "<strong>Degrain amount"}
+ addUserKnob {78 luminance t "Nonpositive settings bypass compensation. Leave this at 1 if you're working on a completely degrained plate.\n\nIn case you decided to leave some luminance grain in the degrained plate (use the DegrainHelper node for this!), set this to the same value as in the DegrainHelper in order to compensate.\n\nIf the luminance degrain amount was set to 0.8, this needs to be set to 0.8 as well.\n\nYou need to select a mask of all elements that cover the plate, otherwise the grain of whole comp will be too strong " n 1}
+ luminance 1
+ addUserKnob {26 divider01 l " "}
+ addUserKnob {41 degrain_amount_mask l "degrain amount mask" t "Use this channel from the mask input to specify in what area of the comp the missing luminance grain needs to be compensated." T Multiply1.maskChannelMask}
+ addUserKnob {41 invert_mask l invert -STARTLINE T Multiply1.invert_mask}
+ addUserKnob {26 spacer02 l " " T " "}
+ addUserKnob {26 divider02 l <strong>Analyze}
+ addUserKnob {4 analysis_method l method t "Balanced, Quick and Detailed fit robust RGB curves from stratified pixel samples. Classic scans whole frames for each brightness bin." M {Balanced Quick Detailed Classic}}
+ addUserKnob {4 curve_shape l "response" t "Rising pools dips caused by noise. Measured keeps them, including highlight roll-off. Applies to sampled methods." M {Rising Measured}}
+ addUserKnob {3 number_of_frames l "number of frames" t "Set the number of sample frames to be spread across the input range.\n\nMore frames lead to higher accuracy.\n\nIf there are particularly bright or dark frames, set them manually in the knob below to make sure they are part of the analysis.\n\nIf you want to set all sample frames manually, set this to 0 and add the frames in the knob below."}
+ number_of_frames 10
+ addUserKnob {1 additional_frames l "additional frames" t "Set additional frames like this:\n\n1001,1020,1053 (single frames)\n1020-1040 (frame ranges)\n1020-1040x4 (frame ranges with step)"}
+ addUserKnob {3 sample_count l "brightness bins" t "Maximum points per RGB curve. Sparse bins are merged. Classic uses the original exposure bins."}
+ sample_count 20
+ addUserKnob {22 analyze l Analyze t "Use the installed analyzer or ask before loading the bundled Mac library. Choose No for Python." T "def _bde_analyze(node):\n    \"\"\"Embedded in the Analyze button. Only analysis can load the native reader.\"\"\"\n\n    import math\n\n    import nuke\n    \"\"\"Fit grain amplitude from signed camera-space residuals. Pure Python.\"\"\"\n\n    import math\n    import random\n\n\n    def positions(width, height, budget, frame):\n        # Jittered strata avoid locking to a Bayer or compression grid. Share y\n        # within each band to reuse Nuke's scanline cache. Never touch global RNG.\n        rng = random.Random(frame ^ 0xD45)\n        nx = min(width, budget, max(1, round(math.sqrt(budget * width / height))))\n        ny = min(height, max(1, budget // nx))\n        for j in range(ny):\n            y = rng.randrange(j * height // ny, (j + 1) * height // ny) + 0.5\n            yield \[\n                (rng.randrange(i * width // nx, (i + 1) * width // nx) + 0.5, y)\n                for i in range(nx)\n            ]\n\n\n    def positive_sum(values):\n        # Match the native compensated sum across Python versions. All terms\n        # are nonnegative. One ulp at half the total can move a median knot.\n        total = correction = 0.0\n        for value in values:\n            updated = total + value\n            if total >= value:\n                correction += (total - updated) + value\n            else:\n                correction += (value - updated) + total\n            total = updated\n        return total + correction\n\n\n    def weighted_median(values, weight):\n        cumulative = 0.0\n        for value, w in sorted(values):\n            cumulative += w\n            if cumulative >= 0.5 * weight:\n                return value\n        raise ValueError(\"No samples\")\n\n\n    def amplitude(bucket):\n        weight = positive_sum(w for _, _, w in bucket)\n        # An isolated HDR outlier must not move the last point several stops.\n        x = weighted_median(((x, w) for x, _, w in bucket), weight)\n        centre = weighted_median(((d, w) for _, d, w in bucket), weight)\n        deviations = \[(abs(d - centre), w) for _, d, w in bucket]\n        # Bound hot pixels and detail left by a denoiser at ~3.5 Gaussian sigma.\n        # Retain mean absolute deviation units for external normalized grain.\n        limit = 5.2 * weighted_median(deviations, weight)\n        if limit <= 0:\n            # In a quantized image the median can sit on one of two codes.\n            # Retain supported variation but reject isolated deviant pixels.\n            nonzero = \[(d, w) for d, w in deviations if d]\n            support = positive_sum(w for _, w in nonzero)\n            if support < max(4, 0.1 * weight):\n                return None\n            limit = weighted_median(nonzero, support)\n        scale = positive_sum(min(d, limit) * w for d, w in deviations) / weight\n        return x, scale, weight\n\n\n    def fit(rows, samples, rising=True):\n        if len(rows) < 32 or positive_sum(w for _, _, w in rows) < 16:\n            raise ValueError(\n                \"Too few valid measurements. Increase sampling or widen the mask.\"\n            )\n        rows.sort(key=lambda row: row\[0])\n        # A signed logarithmic axis preserves resolution near black. Clip the\n        # bin range, not the measurements. Isolated highlights join the last bin.\n        low = math.asinh(rows\[len(rows) // 1000]\[0] / 0.01)\n        high = math.asinh(rows\[-1 - len(rows) // 1000]\[0] / 0.01)\n        count = min(samples, max(1, len(rows) // 48)) if high > low else 1\n        scale = count / (high - low) if count > 1 else 0\n        bins = \[\[] for _ in range(count)]\n        for row in rows:\n            index = int((math.asinh(row\[0] / 0.01) - low) * scale)\n            bins\[max(0, min(count - 1, index))].append(row)\n        # Merge thin bins before estimating scale. Use both support and weight\n        # to avoid fitting a near-transparent mask or a handful of bright pixels.\n        groups, pending = \[], \[]\n        for bucket in bins:\n            pending.extend(bucket)\n            if len(pending) >= 48 and positive_sum(w for _, _, w in pending) >= 24:\n                groups.append(pending)\n                pending = \[]\n        if not groups:\n            groups.append(pending)\n        elif pending:\n            groups\[-1].extend(pending)\n        points = \[p for p in map(amplitude, groups) if p]\n        if not points:\n            raise ValueError(\"No varying grain. Check the original and degrained inputs.\")\n        if not rising:\n            return \[(x, y) for x, y, _ in points]\n        # Pool adjacent inversions by sample weight. Keep the original x positions\n        # so the editable curve still describes the measured exposure range.\n        blocks = \[]\n        for _, y, weight in points:\n            blocks.append((y, weight, 1))\n            while len(blocks) > 1 and blocks\[-2]\[0] > blocks\[-1]\[0]:\n                b, wb, nb = blocks.pop()\n                a, wa, na = blocks.pop()\n                blocks.append(((a * wa + b * wb) / (wa + wb), wa + wb, na + nb))\n        values = \[y for y, _, size in blocks for _ in range(size)]\n        return \[(p\[0], y) for p, y in zip(points, values)]\n\n\n\n    def frames_for(node, first, last):\n        if last < first:\n            raise ValueError(\"Plate and degrained plate have no frames in common.\")\n        count = int(node\[\"number_of_frames\"].value())\n        if not 0 <= count <= 4096:\n            raise ValueError(\"Use 0–4096 automatic frames.\")\n        frames = set()\n        if count:\n            # Keep v1.8's cumulative rounding, including halfway cases.\n            distance = (last - first) / count\n            frame = first + distance / 2\n            for _ in range(count):\n                frames.add(round(frame))\n                frame += distance\n\n        for item in node\[\"additional_frames\"].value().split(\",\"):\n            if not item.strip():\n                continue\n            span = nuke.FrameRange(item.strip())\n            step = abs(span.increment())\n            if not step:\n                raise ValueError(\"Frame step cannot be zero.\")\n            # Clip before expanding, preserving the stride of descending ranges too.\n            start, end = sorted((span.first(), span.last()))\n            start, end = max(first, start), min(last, end)\n            start += (span.first() - start) % step\n            extra = range(start, end + 1, step)\n            if len(extra) > 4096:\n                raise ValueError(\"Choose at most 4096 frames. Try a larger step.\")\n            frames.update(extra)\n            if len(frames) > 4096:\n                raise ValueError(\"Choose at most 4096 frames. Try a larger step.\")\n        if not frames:\n            raise ValueError(\"Select frames inside the common plate range.\")\n        return sorted(frames)\n\n\n    def sample_range(tool, frames, channel, index):\n        low, high = tool\[\"minlumapixvalue\"], tool\[\"maxlumapixvalue\"]\n        tool\[\"channels\"].setValue(channel)\n        for knob in (low, high):\n            knob.clearAnimated()\n            knob.setAnimated()\n        nuke.execute(tool, nuke.FrameRanges(frames))\n        bounds = \[]\n        for knob, reduce in ((low, min), (high, max)):\n            keys = knob.animation(index).keys()  # Nuke AnimationKeys, not a mapping\n            values = \[key.y for key in keys]\n            if len(values) != len(frames) or not all(map(math.isfinite, values)):\n                raise ValueError(\"No finite brightness range for \" + channel)\n            bounds.append(reduce(values))\n        return bounds\n\n\n    def measure(node, frames, samples, task):\n        warp, blend = node.node(\"TimeWarp1\"), node.node(\"FrameBlend1\")\n        scan, average = node.node(\"CurveTool_Range\"), node.node(\"CurveTool\")\n        keyer, copy = node.node(\"Expression2\"), node.node(\"Copy2\")\n        intensity = average\[\"intensitydata\"]\n        x, y, r, t = average\[\"ROI\"].value()\n        area = (r - x) * (t - y)\n        if area <= 0:\n            raise ValueError(\"Empty analysis region.\")\n        # These are private working knobs. Do not retain frame curves, measured\n        # extrema or intermediate keyer values in the artist's saved script.\n        scratch = \[\n            warp\[\"lookup\"],\n            blend\[\"endframe\"],\n            copy\[\"from0\"],\n            scan\[\"channels\"],\n            scan\[\"minlumapixvalue\"],\n            scan\[\"maxlumapixvalue\"],\n            scan\[\"minlumapixdata\"],\n            scan\[\"maxlumapixdata\"],\n            keyer\[\"temp_expr0\"],\n            keyer\[\"temp_expr1\"],\n            intensity,\n        ]\n        saved = \[(knob, knob.toScript()) for knob in scratch]\n        curves = \[]\n        try:\n            # One frame needs neither temporal operator.\n            warp\[\"disable\"].setValue(len(frames) == 1)\n            blend\[\"disable\"].setValue(len(frames) == 1)\n            if len(frames) > 1:\n                warp\[\"lookup\"].clearAnimated()\n                warp\[\"lookup\"].setAnimated()\n                keys = \[nuke.AnimationKey(i, frame) for i, frame in enumerate(frames)]\n                warp\[\"lookup\"].animation(0).addKey(keys)\n                blend\[\"endframe\"].setValue(len(frames) - 1)\n            at = frames\[0] if len(frames) == 1 else nuke.frame()\n            for index, channel in enumerate((\"red\", \"green\", \"blue\")):\n                if task.isCancelled():\n                    return None\n                task.setMessage(channel + \" range\")\n                copy\[\"from0\"].setValue(\"rgba.\" + channel)\n                low, high = sample_range(scan, frames, channel, index)\n                radius = (high - low) / samples / 2\n                # A constant channel has only one distinct sample interval.\n                bins = samples if high > low else 1\n                points = \{\}\n                for i in range(bins):\n                    if task.isCancelled():\n                        return None\n                    task.setMessage(f\"\{channel\}  \{i + 1\}/\{bins\}\")\n                    task.setProgress(int(100 * (index + i / bins) / 3))\n                    centre = i / bins * (high - low) + low + radius\n                    keyer\[\"temp_expr0\"].setValue(str(centre - radius))\n                    keyer\[\"temp_expr1\"].setValue(str(centre + radius))\n                    intensity.clearAnimated()\n                    intensity.setAnimated()\n                    nuke.execute(average, at, at)\n                    grain, level, _, weight = intensity.value()\n                    if not all(map(math.isfinite, (grain, level, weight))):\n                        raise ValueError(\"Non-finite grain sample in \" + channel)\n                    if weight * area >= 10:\n                        points\[level / weight] = grain / weight\n                if not points:\n                    raise ValueError(\n                        f\"No usable \{channel\} samples. Check the mask and degrain.\"\n                    )\n                keys = \" \".join(f\"x\{x\} \{y\}\" for x, y in sorted(points.items()))\n                curves.append(channel + \" \{curve \" + keys + \"\}\")\n            return \"\\n\".join(curves)\n        finally:\n            warp\[\"disable\"].setValue(True)\n            blend\[\"disable\"].setValue(True)\n            for knob, script in saved:\n                knob.clearAnimated()\n                knob.fromScript(script)\n\n\n    def installed_factory():\n        \"\"\"Match the exact host build. Never search a comp's working directory.\"\"\"\n        import os\n        import platform\n        import sys\n\n        if sys.platform != \"darwin\" or platform.machine() != \"arm64\":\n            return None\n        directory = os.environ.get(\n            \"BDE_DASGRAIN_NATIVE_DIR\",\n            os.path.expanduser(\"~/Library/Application Support/BDE/DasGrain/3\"),\n        )\n        if not os.path.isabs(directory):\n            raise ValueError(\"BDE_DASGRAIN_NATIVE_DIR must be an absolute path.\")\n        name = \"BDEGrainAnalyze3_\" + nuke.NUKE_VERSION_STRING.replace(\".\", \"_\")\n        path = os.path.join(directory, name + \".dylib\")\n        if not os.path.isfile(path):\n            return None\n        nuke.load(path)\n        return getattr(nuke.nodes, name)\n\n\n    def native_curves(payload, frames, bins):\n        # The receipt is written once, after all frames and fits succeed. Validate\n        # every numeric field before assembling any Nuke curve script.\n        from itertools import pairwise\n\n        if payload.startswith(\"error \"):\n            raise ValueError(payload\[6:])\n        fields = payload.split(\"|\")\n        if len(fields) != 4 or \[int(f) for f in fields\[0].split()] != frames:\n            raise RuntimeError(\"Incomplete native analysis. Previous curves retained.\")\n        curves = \[]\n        for channel, values in zip((\"red\", \"green\", \"blue\"), fields\[1:]):\n            numbers = list(map(float, values.split()))\n            if (\n                not 2 <= len(numbers) <= 2 * bins\n                or len(numbers) % 2\n                or not all(map(math.isfinite, numbers))\n            ):\n                raise RuntimeError(\"Invalid native \" + channel + \" response.\")\n            points = list(zip(numbers\[::2], numbers\[1::2]))\n            if any(y <= 0 for x, y in points) or any(\n                x >= next_x for (x, _), (next_x, _) in pairwise(points)\n            ):\n                raise RuntimeError(\"Invalid native curve coordinates.\")\n            keys = \" \".join(f\"x\{x\} \{y\}\" for x, y in points)\n            curves.append(channel + \" \{curve \" + keys + \"\}\")\n        return \"\\n\".join(curves)\n\n\n    def native_measure(node, factory, frames, bins, target, task, mask):\n        task.setMessage(f\"Native RGB analysis • \{len(frames)\} frames\")\n        if task.isCancelled():\n            return None\n        # Keep temporary node edits out of Undo. The artist's final curve edit\n        # happens after this scope, with the original undo state restored.\n        nuke.Undo.disable()\n        try:\n            reader = factory(inputs=\[node.node(\"CleanProbe\"), node.node(\"GrainProbe\")])\n            try:\n                reader\[\"frame_count\"].setValue(len(frames))\n                reader\[\"target\"].setValue(target)\n                reader\[\"bins\"].setValue(bins)\n                reader\[\"mask_mode\"].setValue(mask)\n                reader\[\"rising\"].setValue(node\[\"curve_shape\"].value() == \"Rising\")\n                if task.isCancelled():\n                    return None\n                nuke.execute(reader, nuke.FrameRanges(frames), views=\[nuke.thisView()])\n                if task.isCancelled():\n                    return None\n                if reader.treeHasError():\n                    raise RuntimeError(\"Native analysis input failed.\")\n                return native_curves(reader\[\"result\"].value(), frames, bins)\n            finally:\n                nuke.delete(reader)\n        finally:\n            nuke.Undo.enable()\n\n\n    def robust_measure(node, frames, samples, task, quality):\n        total = \{\"Quick\": 12000, \"Balanced\": 32000, \"Detailed\": 128000\}\[quality]\n        if len(frames) > 512:\n            raise ValueError(\"Use up to 512 frames for sampled analysis.\")\n        budget = min(65536, max(256, total // len(frames)))\n        width, height = node.input(1).width(), node.input(1).height()\n        if width <= 0 or height <= 0:\n            raise ValueError(\"Invalid image dimensions.\")\n        clean = node.node(\"CleanProbe\")\n        grain = node.node(\"GrainProbe\")\n        masked = node.node(\"ChannelMerge1\")\[\"A\"].value() != \"none\"\n        invert = node\[\"invert_1\"].value()\n        if masked and node.input(3) is None:\n            raise ValueError(\"Connect the analysis mask or set it to none.\")\n        factory = native_factory()\n        if factory is not None:\n            return native_measure(\n                node,\n                factory,\n                frames,\n                samples,\n                total,\n                task,\n                (2 if invert else 1) if masked else 0,\n            )\n        nuke.tprint(\"DasGrain • No matching native reader. Analyzing with Python.\")\n        # In 15, Node.sample can reuse the channel request left behind by a\n        # previous Write or CurveTool. Issue a one-pixel request on both inputs.\n        reader = node.node(\"ProbeRequest\") if nuke.NUKE_VERSION_MAJOR == 15 else None\n        if reader:\n            scratch = reader\[\"intensitydata\"]\n            saved = scratch.toScript()\n        requests = \[probe\[\"temp_expr0\"] for probe in (clean, grain)]\n        previous = \[knob.toScript() for knob in requests]\n        channels = (\"red\", \"green\", \"blue\")\n        data = \[\[], \[], \[]]\n        try:\n            for i, frame in enumerate(frames):\n                if task.isCancelled():\n                    return None\n                task.setMessage(f\"Sampling frame \{frame\}  (\{i + 1\}/\{len(frames)\})\")\n                task.setProgress(int(i * 90 / len(frames)))\n                # Nuke caches the first sample context until a knob changes.\n                # Invalidate both leaf ops before explicitly sampling this frame.\n                for knob in requests:\n                    knob.setValue(f\"(\{frame\})\")\n                if reader:\n                    nuke.execute(reader, frame, frame)\n                pixels = \[\n                    point\n                    for row in positions(width, height, budget, frame)\n                    for point in row\n                ]\n                if masked:\n                    weights = \[clean.sample(\"alpha\", x, y, frame=frame) for x, y in pixels]\n                    if invert:\n                        weights = \[1.0 - w for w in weights]\n                else:\n                    weights = \[1.0] * len(pixels)\n                levels = \[\n                    (\n                        clean.sample(\"red\", x, y, frame=frame),\n                        clean.sample(\"green\", x, y, frame=frame),\n                        clean.sample(\"blue\", x, y, frame=frame),\n                    )\n                    for x, y in pixels\n                ]\n                initial = sum(map(len, data))\n                for j, ((x, y), level, weight) in enumerate(zip(pixels, levels, weights)):\n                    if j % 2048 == 0 and task.isCancelled():\n                        return None\n                    if weight <= 0 or not math.isfinite(weight):\n                        continue\n                    for k, channel in enumerate(channels):\n                        residual = grain.sample(channel, x, y, frame=frame)\n                        if residual and math.isfinite(residual) and math.isfinite(level\[k]):\n                            data\[k].append((level\[k], residual, min(weight, 1.0)))\n                if sum(map(len, data)) == initial and not masked:\n                    raise ValueError(\n                        f\"No residual on frame \{frame\}. Check the plate and degrain or exclude this frame.\"\n                    )\n        finally:\n            if reader:\n                scratch.clearAnimated()\n                scratch.fromScript(saved)\n            for knob, value in zip(requests, previous):\n                knob.fromScript(value)\n        curves = \[]\n        for i, channel in enumerate(channels):\n            if task.isCancelled():\n                return None\n            task.setMessage(\"Fitting \" + channel)\n            task.setProgress(90 + i * 3)\n            try:\n                points = fit(data\[i], samples, node\[\"curve_shape\"].value() == \"Rising\")\n            except ValueError as exc:\n                raise ValueError(f\"\{channel\}: \{exc\}\") from exc\n            keys = \" \".join(f\"x\{x\} \{y\}\" for x, y in points)\n            curves.append(channel + \" \{curve \" + keys + \"\}\")\n        return \"\\n\".join(curves)\n\n\n    def analyze(node):\n        plate, clean = node.input(1), node.input(2)\n        if plate is None or clean is None:\n            raise ValueError(\"Connect plate and degrained plate.\")\n\n        def geometry(image):\n            fmt = image.format()\n            return fmt.width(), fmt.height(), fmt.pixelAspect()\n\n        if geometry(plate) != geometry(clean):\n            raise ValueError(\"Plate and degrained plate formats must match.\")\n        samples = int(node\[\"sample_count\"].value())\n        if not 1 <= samples <= 1024:\n            raise ValueError(\"Use 1–1024 brightness samples.\")\n        frames = frames_for(\n            node,\n            max(plate.firstFrame(), clean.firstFrame()),\n            min(plate.lastFrame(), clean.lastFrame()),\n        )\n        if not node\[\"analyze\"].enabled():\n            return\n        node\[\"analyze\"].setEnabled(False)\n        try:\n            task = nuke.ProgressTask(\"DasGrain • Analyze\")\n            method = node\[\"analysis_method\"].value()\n            with node:\n                if method == \"Classic\":\n                    result = measure(node, frames, samples, task)\n                else:\n                    result = robust_measure(node, frames, samples, task, method)\n                if result is None or task.isCancelled():\n                    return\n                # One knob change synchronizes both ColorLookups via Sampler1.\n                # Nothing touches the artist's curves until all channels succeed.\n                lut = node.node(\"Sampler1\")\[\"lut\"]\n                old = lut.toScript()\n                try:\n                    lut.fromScript(result)\n                except Exception:\n                    lut.fromScript(old)\n                    raise\n                task.setProgress(100)\n        finally:\n            node\[\"analyze\"].setEnabled(True)\n\n\n    \"\"\"Included only by build.py --portable, inside the Analyze button.\"\"\"\n\n    import nuke\n\n\n    def native_factory():\n        import base64\n        import hashlib\n        import os\n        import platform\n        import sys\n        import tempfile\n        import zlib\n        from pathlib import Path\n\n        if sys.platform != \"darwin\" or platform.machine() != \"arm64\":\n            return None\n\n        if \"BDE_DASGRAIN_NATIVE_DIR\" in os.environ:\n            return installed_factory()  # noqa: F821 - defined by the Group builder\n\n        version = nuke.NUKE_VERSION_STRING\n        name = \"BDEGrainAnalyze3_\" + version.replace(\".\", \"_\")\n        # Nuke retains the registered Op after removing the temporary file.\n        if name in nuke.plugins(nuke.REGISTERED):\n            return getattr(nuke.nodes, name)\n        installed = installed_factory()  # noqa: F821 - defined by the Group builder\n        if installed or not nuke.GUI:\n            return installed\n\n        libraries = \{'15.0v1': (97280, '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'), '17.1v2': (84416, '02d27a0c1d37ff66a88d08efd03c84d476508bddfe40b7f8d9cc267459e271a2', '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')\}\n        if version not in libraries:\n            return None\n        size, digest, data = libraries\[version]\n        # Remember a decline for this library only, until Nuke quits.\n        declined = \"_bde_dasgrain_declined_\" + digest\n        if getattr(nuke, declined, False):\n            return None\n        if not nuke.ask(\n            \"BDE DasGrain • Portable Analyze\\n\\n\"\n            f\"Load the C++ analyzer bundled with this Group for Nuke \{version\}?\\n\"\n            \"It executes native code from a temporary file for this session. \"\n            \"Only choose Yes if you trust the source of this comp.\\n\\n\"\n            \"Choose No to analyze with Python.\"\n        ):\n            setattr(nuke, declined, True)\n            return None\n\n        try:\n            # This checks for damaged data. An editable script cannot prove who\n            # supplied it, so loading still requires the artist's trust decision.\n            unpack = zlib.decompressobj()\n            binary = unpack.decompress(base64.b64decode(data, validate=True), size + 1)\n            if (\n                not unpack.eof\n                or unpack.unused_data\n                or len(binary) != size\n                or hashlib.sha256(binary).hexdigest() != digest\n            ):\n                raise ValueError(\"Bundled analyzer failed its integrity check.\")\n            with tempfile.TemporaryDirectory(prefix=\"BDE-DasGrain-\") as directory:\n                path = Path(directory) / (name + \".dylib\")\n                with path.open(\"xb\") as output:\n                    output.write(binary)\n                nuke.load(str(path))\n            if name not in nuke.plugins(nuke.REGISTERED):\n                raise RuntimeError(\"The bundled analyzer did not register.\")\n        except (OSError, RuntimeError, ValueError, zlib.error) as error:\n            setattr(nuke, declined, True)\n            nuke.tprint(f\"DasGrain • Bundled analyzer unavailable. \{error\}\")\n            return None\n        return getattr(nuke.nodes, name)\n    analyze(node)\n_bde_analyze(nuke.thisNode())\n" +STARTLINE}
+ addUserKnob {26 divider03 l " "}
+ addUserKnob {41 analysis_mask l "analysis mask" t "Use this channel from the mask input to control what area of the plate will be analyzed.\n\nUsefull if the degrain is obviously bad in some areas." T ChannelMerge1.A}
+ addUserKnob {6 invert_1 l invert -STARTLINE}
+ addUserKnob {20 Adjust_tab l Adjust}
+ addUserKnob {22 whatsthis l "What am I looking at?" T "nuke.message(\"After the analysis you'll see the sampled grain response curves here. On the x-axis is the brightness of the image and on the y-axis the grain intensity. Grain increases with brightness, so <strong>the slope of the curves should always be positive</strong> (they should always go up &#8599;).<br><br>The quality of the curves depends entirely on the quality of the degrain. If the curves look wrong (for example they go up and down), try to improve the degrain first. If they still look wrong and the resulting regrain doesn't work well enough, you can try to improve the curves here by deleting/correcting all points that don't follow an upwards trend.<br><br>You can also extend the curves (again: with an upwards trend) if the comp has values that don't exist in the plate.<br><br>Note: The curve is used for both the normalization as well as the adaptation of the grain, so it doesn't give direct control of the grain intensity.\")" +STARTLINE}
+ addUserKnob {41 lut l "" +STARTLINE T Sampler1.lut}
+ addUserKnob {20 Replace_tab l Replace}
+ addUserKnob {6 external_grain l "use external grain" t "Use external grain from a second DasGrain, with the output set to 'normalised grain', to replace masked area.\nConnect it to the 'external grain' input of this DasGrain (it's a bit hidden on the left side of the node)." +STARTLINE}
+ addUserKnob {26 divider04 l <strong>Scatter}
+ addUserKnob {26 divider05 l <strong>Scatter +HIDDEN T "<span style=\"color:red\">Make sure you're sampling an area without any plate detail.</a>"}
+ addUserKnob {6 scatter l activate t "Resample normalized grain inside the sample box on the held frame." +STARTLINE}
+ addUserKnob {41 useGPUIfAvailable l "Use GPU if available" -STARTLINE T VoronoiScatter.useGPUIfAvailable}
+ addUserKnob {4 scatter_mode l pattern t "Patch blend keeps RGB samples together, rotates seams and blends overlapping cells. Fast Voronoi uses fewer candidates. Classic retains the original pattern." M {"Patch blend" "Fast Voronoi" "Classic Voronoi"}}
+ addUserKnob {15 box l "sample box" t "Define an area that is used as a source for the scatter function. The plate grain in this area should be as even as possible, without any visible detail."}
+ box {100 100 500 300}
+ addUserKnob {3 sample_frame l "sample frame" t "The frame at which the grain is being sampled. Is set automatically once the sample box is changed." +DISABLED}
+ sample_frame 1
+ addUserKnob {4 stereo l "stereo behaviour" t "randomize offset per view: same voronoy pattern for all views, but different offset\n\nrandomize pattern per view: different voronoy pattern for every view" M {none "randomize offset per view" "randomize pattern per view" ""}}
+ addUserKnob {26 spacer06 l "" +STARTLINE T " "}
+ addUserKnob {6 overlay l "overlay cell pattern" t "Show the patch boundaries. Turn off before rendering." +STARTLINE}
+ addUserKnob {7 cell_size l "cell size" t "Larger cells preserve low frequencies. Patch blend fits the sample box automatically." R 1 200}
+ cell_size 40
+ addUserKnob {26 spacer07 l "" +STARTLINE T " "}
+ addUserKnob {20 concealer l "edge concealer" n 1}
+ concealer 0
+ addUserKnob {26 concealer_help l " " T "Inspect seams in grain QC. Try 1 or 2 pixels of overlap."}
+ addUserKnob {3 edge_blend_size l "edge blend size" t "Set the output to grain QC. If you see the cell seams, increase the edge blend size to conceal them.\n\nUse 0–15. Patch blend uses up to four taps. Voronoi uses temporal samples."}
+ edge_blend_size 2
+ addUserKnob {26 tip l "" -STARTLINE T "Voronoi cost rises quickly above 1"}
+ addUserKnob {26 distortion_help l " " T "\nDistortion might help as well, if somehow the straight\nseams are visible (you might want to toggle the overlay\nwhile adjusting)."}
+ addUserKnob {7 amplitude R 0 50}
+ addUserKnob {7 frequency R 0 50}
+ frequency 15
+ addUserKnob {20 endGroup n -1}
+ addUserKnob {26 divider06 l "" +STARTLINE}
+ addUserKnob {41 replace_mask l "replace mask" t "Use this channel from the mask input to specify where you want to use scattered grain instead of the adapted plate grain." -STARTLINE T Merge9.maskChannelMask}
+ addUserKnob {41 invert_mask_1 l invert -STARTLINE T Merge9.invert_mask}
+ addUserKnob {4 mask_mix l "mask blend" t "Equal power preserves the strength of independent zero-mean grain. Use Linear for correlated sources or a shared color offset. Classic uses the original gain approximation." M {"Equal power" Linear Classic}}
+ addUserKnob {20 GrainGroupEnd l "" +STARTLINE n -3}
+ addUserKnob {20 Help_tab l Help}
+ addUserKnob {26 basic_setup l "" +STARTLINE T "<font size=\"5\">Basic setup</font>"}
+ addUserKnob {26 ""}
+ addUserKnob {26 explanation l "" +STARTLINE T "<strong>Bold</strong> steps are always necessary"}
+ addUserKnob {26 steps l "" +STARTLINE T "<br><strong>1. This should be the only regrain node in your comp.<br>2. Connect <i>plate</i>, <i>degrained plate</i> and <i>comp</i>.<br>&nbsp;&nbsp;&nbsp;&nbsp;The comp should be done on the degrained plate!</strong><br>3. Set the <i>luminance degrain amount</i>.<br><strong>4. Press the <i>Analyze</i> button.</strong><br>5. Correct the response curves in the <i>Adjust</i> tab.<br>6. Move the <i>sample box</i> to an area without any plate detail and activate <i>scatter</i>.<br>7. If necessary, activate <i>edge blend</i> and/or <i>distortion</i> to conceal seams."}
+ addUserKnob {26 in_depth l "" +STARTLINE T "<br>For an in depth explanation of the steps, read the tooltips and check out this video:<br><a href=\"https://vimeo.com/284820390/\"><span style=\"color:#C8C8C8;\">https://vimeo.com/284820390</a>"}
+ addUserKnob {26 pushthebutton l "" +STARTLINE T "<br><br>If the result is not as expected and you don't know why, push this button:"}
+ addUserKnob {22 troubleshoot l Troubleshoot t HEEEEEEELP T "def _bde_troubleshoot(node):\n    \"\"\"Embedded in the Troubleshoot button.\"\"\"\n\n    import math\n    from itertools import pairwise\n\n    import nuke\n\n\n    def troubleshoot(node):\n        messages = \[]\n        inputs = \[node.input(i) for i in range(3)]\n        if None in inputs:\n            messages.append(\n                \"Connect comp, plate and degrained plate to their respective inputs.\"\n            )\n        else:\n            formats = \[image.format() for image in inputs]\n            if len(\{(f.width(), f.height(), f.pixelAspect()) for f in formats\}) > 1:\n                messages.append(\"The input formats or pixel aspect ratios differ.\")\n            _, plate, clean = inputs\n            if (plate.firstFrame(), plate.lastFrame()) != (\n                clean.firstFrame(),\n                clean.lastFrame(),\n            ):\n                messages.append(\n                    \"Check that the plate and degrained frame ranges correspond.\"\n                )\n        messages.append(\"Use the original plate and degrain before paint or despill.\")\n        if node\[\"luminance\"].value() <= 0:\n            messages.append(\n                \"Use a positive luminance amount. Compensation is currently bypassed.\"\n            )\n        elif node\[\"luminance\"].value() == 1:\n            messages.append(\"If the plate retains luminance grain, set the degrain amount.\")\n        # In a LookupCurves script, x positions carry an 'x' prefix. Values are\n        # plain numbers. Ignore interpolation tags and compare numbers per curve.\n        for line in node.node(\"Sampler1\")\[\"lut\"].toScript().splitlines():\n            channel, _, data = line.partition(\"\{curve\")\n            if not data:\n                continue\n            values = \[]\n            for token in data.rstrip(\"\}\").split():\n                try:\n                    values.append(float(token))\n                except ValueError:\n                    continue\n            if not values:\n                messages.append(\"Missing \" + channel.strip() + \" response. Run Analyze.\")\n            elif (\n                not all(map(math.isfinite, values))\n                or min(values) <= 0\n                or (\n                    node\[\"curve_shape\"].value() == \"Rising\"\n                    and any(b < a for a, b in pairwise(values))\n                )\n            ):\n                messages.append(\n                    \"Check the \" + channel.strip() + \" curve for dips or invalid values.\"\n                )\n        if node\[\"scatter\"].value():\n            if tuple(node\[\"box\"].value()) == (100, 100, 500, 300):\n                messages.append(\n                    \"Scatter uses the default box. Pick an area without plate detail.\"\n                )\n            if (\n                node\[\"edge_blend_size\"].value() >= 3\n                and node\[\"scatter_mode\"].value() != \"Patch blend\"\n            ):\n                messages.append(\"Edge blending is expensive. Try 0–2 while working.\")\n        messages.append(\n            \"After copying from another shot, reanalyze and reset the scatter box.\"\n        )\n        nuke.message(\"<b>DasGrain checks</b><br><br>\" + \"<hr>\".join(messages))\n    troubleshoot(node)\n_bde_troubleshoot(nuke.thisNode())\n" +STARTLINE}
+ addUserKnob {26 dont_despair l "" +STARTLINE T "For issues with this fork, record the Nuke version, settings and input formats."}
+ addUserKnob {20 Info_tab l Info}
+ addUserKnob {26 dasname l "" +STARTLINE T "<font size='5'>BDE DasGrain</font> 3.0 Portable<br>"}
+ addUserKnob {26 text_1 l "" +STARTLINE T "DasGrain makes regraining as simple as clicking a few buttons.<br>Follow the steps in the <i>Help</i> tab and you'll have a perfect\nregrain<br>in no time!"}
+ addUserKnob {26 ""}
+ addUserKnob {26 info l "" +STARTLINE T "Based on DasGrain v1.8 (2021-03-07)\n\n"}
+ addUserKnob {26 name_1 l "" +STARTLINE T "Fabian Holtz"}
+ addUserKnob {26 mail l "" +STARTLINE T "<a href=\"mailto:holtzf+nuke@gmail.com?subject=Help with DasGrain v1.7.8\"><span style=\"color:#C8C8C8;\">holtzf+nuke@gmail.com</a>"}
+ addUserKnob {26 testimonial l "" +STARTLINE T "<br><br><br><i>&laquo;Such an elegant solution, love it!&raquo;</i><br>&mdash; anonymous<br><br>"}
+ addUserKnob {26 ""}
+ addUserKnob {26 credit l "" +STARTLINE T "<br>VoronoiScatter based on <a href=\"http://www.nukepedia.com/blink/image/voronoi/\"><span style=\"color:#C8C8C8;\">Ivan Busquets' implementation</a> of<br> libNoise's\nVoronoi generator"}
+ addUserKnob {26 thanks l "" +STARTLINE T "<br>Special thanks to Ben Dickson for bearing with my questions and<br>problems and RSP comp for the valuable feedback."}
+ addUserKnob {26 bde_license l "" +STARTLINE T "MIT License\n\nCopyright (c) 2020 CreativeLyons\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n"}
+}
+ BackdropNode {
+  inputs 0
+  name BackdropNode1
+  tile_color 0x7f7f7fff
+  label "normalise grain"
+  note_font_size 30
+  xpos 170
+  ypos 1662
+  bdwidth 320
+  bdheight 110
+ }
+ BackdropNode {
+  inputs 0
+  name BackdropNode11
+  tile_color 0x7f7f7fff
+  label "add grain"
+  note_font_size 30
+  xpos 830
+  ypos 2766
+  bdwidth 320
+  bdheight 110
+ }
+ BackdropNode {
+  inputs 0
+  name BackdropNode13
+  tile_color 0x7f7f7fff
+  label scatter
+  note_font_size 30
+  xpos -50
+  ypos 2022
+  bdwidth 320
+  bdheight 110
+ }
+ BackdropNode {
+  inputs 0
+  name BackdropNode14
+  tile_color 0x7f7f7fff
+  label "analyze grain"
+  note_font_size 30
+  xpos -159
+  ypos 606
+  bdwidth 319
+  bdheight 877
+ }
+ BackdropNode {
+  inputs 0
+  name BackdropNode2
+  tile_color 0x7f7f7fff
+  label "grain response curve"
+  note_font_size 30
+  xpos 610
+  ypos 2574
+  bdwidth 320
+  bdheight 110
+ }
+ BackdropNode {
+  inputs 0
+  name BackdropNode3
+  tile_color 0x7f7f7fff
+  label QC
+  note_font_size 30
+  xpos 1050
+  ypos 3222
+  bdwidth 320
+  bdheight 110
+ }
+ BackdropNode {
+  inputs 0
+  name BackdropNode4
+  tile_color 0x7f7f7fff
+  label "grain response curve"
+  note_font_size 30
+  xpos 610
+  ypos 1422
+  bdwidth 320
+  bdheight 110
+ }
+ BackdropNode {
+  inputs 0
+  name BackdropNode5
+  tile_color 0x7f7f7fff
+  label "adapt grain"
+  note_font_size 30
+  xpos 170
+  ypos 2574
+  bdwidth 320
+  bdheight 110
+ }
+ BackdropNode {
+  inputs 0
+  name BackdropNode6
+  tile_color 0x7f7f7fff
+  label "sample range"
+  note_font_size 30
+  xpos -490
+  ypos 606
+  bdwidth 320
+  bdheight 110
+ }
+ BackdropNode {
+  inputs 0
+  name BackdropNode7
+  tile_color 0x7f7f7fff
+  label "luminance level"
+  note_font_size 30
+  xpos 280
+  ypos -282
+  bdwidth 760
+  bdheight 685
+ }
+ BackdropNode {
+  inputs 0
+  name BackdropNode8
+  tile_color 0x7f7f7fff
+  label "plate grain"
+  note_font_size 30
+  xpos 170
+  ypos 606
+  bdwidth 320
+  bdheight 110
+ }
+ BackdropNode {
+  inputs 0
+  name BackdropNode9
+  tile_color 0x7f7f7fff
+  label replace
+  note_font_size 30
+  xpos 60
+  ypos 2191
+  bdwidth 540
+  bdheight 226
+ }
+ Input {
+  inputs 0
+  name DEGRAINED_PLATE
+  label "\[value number]"
+  note_font_size 30
+  xpos 730
+  ypos -896
+  number 2
+ }
+ OCIOColorSpace {
+  in_colorspace {{"\[exists OCIOColorSpace1.in_colorspace]?OCIOColorSpace1.in_colorspace:0"}}
+  out_colorspace {{"\[exists OCIOColorSpace1.out_colorspace]?OCIOColorSpace1.out_colorspace:0"}}
+  name OCIOColorSpace2
+  xpos 730
+  ypos -490
+ }
+ Dot {
+  name Dot9
+  xpos 764
+  ypos -390
+ }
+set N99766400 [stack 0]
+ Dot {
+  name Dot28
+  xpos 764
+  ypos -198
+ }
+set N99766000 [stack 0]
+ Dot {
+  name Dot32
+  xpos 764
+  ypos 234
+ }
+set N99765c00 [stack 0]
+push $N99766000
+ Dot {
+  name Dot27
+  xpos 624
+  ypos -198
+ }
+ Colorspace {
+  colorspace_out YCbCr
+  name Colorspace1
+  xpos 590
+  ypos -130
+ }
+ Dot {
+  name Dot7
+  xpos 624
+  ypos -54
+ }
+set N99765000 [stack 0]
+ Input {
+  inputs 0
+  name PLATE
+  label "\[value number]"
+  note_font_size 30
+  xpos 290
+  ypos -892
+  number 1
+ }
+ Dot {
+  name Dot50
+  xpos 324
+  ypos -726
+ }
+set N99764800 [stack 0]
+ OCIOColorSpace {
+  in_colorspace scene_linear
+  out_colorspace scene_linear
+  name OCIOColorSpace1
+  xpos 290
+  ypos -490
+ }
+ Dot {
+  name Dot29
+  xpos 324
+  ypos -198
+ }
+set Ne5d2fc00 [stack 0]
+ Dot {
+  name Dot6
+  xpos 464
+  ypos -198
+ }
+ Colorspace {
+  colorspace_out YCbCr
+  name Colorspace2
+  xpos 430
+  ypos -130
+ }
+ Merge2 {
+  inputs 2
+  operation from
+  bbox B
+  Achannels rgb
+  Bchannels rgb
+  output rgb
+  name Merge4
+  xpos 430
+  ypos -58
+ }
+ Multiply {
+  channels rgb
+  value {{"parent.luminance > 0 ? 1 / parent.luminance - 1 : 0"} 0 0 0}
+  name Multiply6
+  xpos 430
+  ypos 14
+ }
+ Dot {
+  name Dot31
+  xpos 464
+  ypos 90
+ }
+push $N99765000
+ Merge2 {
+  inputs 2
+  operation plus
+  bbox B
+  Achannels rgb
+  Bchannels rgb
+  output rgb
+  name Merge5
+  xpos 590
+  ypos 86
+ }
+ Colorspace {
+  colorspace_in YCbCr
+  name Colorspace3
+  xpos 590
+  ypos 158
+ }
+ Merge2 {
+  inputs 2
+  operation from
+  bbox B
+  Achannels rgb
+  Bchannels rgb
+  output rgb
+  name Merge6
+  xpos 590
+  ypos 230
+ }
+ Dot {
+  name Dot35
+  xpos 624
+  ypos 306
+ }
+set Ne5d2d800 [stack 0]
+push $N99765c00
+ Merge2 {
+  inputs 2
+  operation from
+  bbox B
+  Achannels rgb
+  Bchannels rgb
+  output rgb
+  name Merge7
+  xpos 730
+  ypos 302
+  disable {{"Multiply6.value.r == 0"}}
+ }
+ Dot {
+  name Dot2
+  xpos 764
+  ypos 522
+ }
+set Ne5d2d000 [stack 0]
+ Dot {
+  name Dot30
+  xpos 764
+  ypos 690
+ }
+set Ne5d2cc00 [stack 0]
+ Dot {
+  name Dot55
+  xpos 764
+  ypos 1170
+ }
+set Ne5d2c800 [stack 0]
+ Input {
+  inputs 0
+  name mask
+  label "\[value number]"
+  note_font_size 30
+  xpos 1170
+  ypos -896
+  number 3
+ }
+ Dot {
+  name Dot39
+  xpos 1204
+  ypos 258
+ }
+set N751abc00 [stack 0]
+ Dot {
+  name Dot26
+  xpos 1204
+  ypos 1074
+ }
+set N751ab800 [stack 0]
+ Invert {
+  name Invert2
+  xpos 180
+  ypos 1064
+  disable {{!parent.invert_1}}
+ }
+push $Ne5d2cc00
+push $Ne5d2fc00
+ Merge2 {
+  inputs 2
+  operation from
+  bbox B
+  Achannels rgb
+  Bchannels rgb
+  output rgb
+  name Merge27
+  xpos 290
+  ypos 686
+ }
+ Dot {
+  name Dot3
+  xpos 324
+  ypos 786
+ }
+set N751aac00 [stack 0]
+ Dot {
+  name Dot5
+  xpos 104
+  ypos 786
+ }
+set N751aa800 [stack 0]
+push $N751aa800
+ Copy {
+  inputs 2
+  from0 {{{parent.Copy2.from0}}}
+  to0 rgba.red
+  name Copy3
+  xpos 70
+  ypos 848
+ }
+ Expression {
+  expr0 abs(r)
+  channel1 {none none none rgba.alpha}
+  expr1 "r == 0"
+  channel2 none
+  channel3 none
+  name Expression4
+  xpos 70
+  ypos 926
+ }
+set N751aa000 [stack 0]
+push $Ne5d2d000
+ Colorspace {
+  colorspace_out AlexaV3LogC
+  name Colorspace5
+  xpos 70
+  ypos 518
+ }
+ Clamp {
+  maximum_enable false
+  name Clamp2
+  xpos -40
+  ypos 512
+ }
+ Dot {
+  name Dot1
+  xpos -116
+  ypos 522
+ }
+set N751a9400 [stack 0]
+ Dot {
+  name Dot48
+  xpos -116
+  ypos 786
+ }
+set N751a9000 [stack 0]
+push $N751a9000
+ Copy {
+  inputs 2
+  from0 rgba.blue
+  to0 rgba.red
+  name Copy2
+  disable {{"!\[exists parent.input2.name]"}}
+  xpos -150
+  ypos 848
+ }
+ Expression {
+  temp_name0 min
+  temp_name1 max
+  channel0 {none none none rgba.alpha}
+  expr0 "r >= min && r <= max"
+  channel1 none
+  channel2 none
+  channel3 none
+  name Expression2
+  xpos -150
+  ypos 926
+ }
+ Dot {
+  name Dot4
+  xpos -116
+  ypos 1002
+ }
+ ChannelMerge {
+  inputs 2
+  operation stencil
+  name ChannelMerge2
+  xpos -40
+  ypos 985
+ }
+push $N751aa000
+ Copy {
+  inputs 2
+  from0 rgba.alpha
+  to0 rgba.alpha
+  name Copy1
+  xpos 70
+  ypos 992
+ }
+ ChannelMerge {
+  inputs 2
+  A -rgba.green
+  operation multiply
+  name ChannelMerge1
+  xpos 70
+  ypos 1057
+  disable {{!A}}
+ }
+ Copy {
+  inputs 2
+  from0 {{{parent.Copy2.from0}}}
+  to0 rgba.green
+  name Copy4
+  disable {{"!\[exists parent.input2.name]"}}
+  xpos 70
+  ypos 1160
+ }
+ Premult {
+  channels {rgba.red rgba.green -rgba.blue none}
+  name Premult1
+  xpos 70
+  ypos 1238
+ }
+ TimeWarp {
+  lookup 1081
+  time ""
+  filter nearest
+  name TimeWarp1
+  xpos 70
+  ypos 1286
+  disable true
+ }
+ FrameBlend {
+  channels {rgba.red rgba.green -rgba.blue rgba.alpha}
+  startframe 0
+  endframe 9
+  userange true
+  name FrameBlend1
+  xpos 70
+  ypos 1352
+  disable true
+ }
+ CurveTool {
+  avgframes 0
+  channels {rgba.red rgba.green -rgba.blue rgba.alpha}
+  ROI {0 0 {width} {height}}
+  name CurveTool
+  xpos 70
+  ypos 1424
+ }
+push $N751a9400
+ Dot {
+  name Dot16
+  xpos -336
+  ypos 522
+ }
+ CurveTool {
+  operation "Max Luma Pixel"
+  channels {-rgba.red -rgba.green rgba.blue none}
+  ROI {0 0 {width} {height}}
+  name CurveTool_Range
+  xpos -370
+  ypos 680
+ }
+push $N751ab800
+push $Ne5d2d000
+ Copy {
+  inputs 2
+  from0 {{{parent.ChannelMerge1.A}}}
+  to0 rgba.alpha
+  name AnalysisMask
+  xpos -660
+  ypos 824
+  disable {{!from0}}
+ }
+ Expression {
+  temp_name0 requested
+  temp_expr0 -99999
+  expr0 r
+  expr1 g
+  expr2 b
+  expr3 a
+  name CleanProbe
+  xpos -660
+  ypos 1030
+ }
+set DGlevels [stack 0]
+push $N751aac00
+ Expression {
+  temp_name0 requested
+  temp_expr0 -99999
+  expr0 r
+  expr1 g
+  expr2 b
+  name GrainProbe
+  xpos -500
+  ypos 1030
+ }
+push $DGlevels
+ Merge2 {
+  inputs 2
+  operation plus
+  name ReadBoth
+  xpos -660
+  ypos 1130
+ }
+ CurveTool {
+  avgframes 0
+  channels rgba
+  ROI {0 0 1 1}
+  name ProbeRequest
+  xpos -660
+  ypos 1220
+ }
+ Sampler {
+  inputs 0
+  lut {red {curve}
+    green {curve}
+    blue {curve}}
+  name Sampler1
+  onCreate "nuke.thisNode()\['sampler'].setEnabled(False)"
+  knobChanged "def _bde_grain_sync(group, knob):\n    if knob.name() == 'lut':\n        for name in ('ColorLookup1', 'ColorLookup2'):\n            group.node(name)\['lut'].fromScript(knob.toScript())\n_bde_grain_sync(nuke.thisParent(), nuke.thisKnob())"
+  xpos 840
+  ypos 1502
+ }
+push $N99764800
+ Dot {
+  name Dot51
+  xpos 115
+  ypos -726
+ }
+ Input {
+  inputs 0
+  name COMP
+  label "\[value number]"
+  note_font_size 30
+  xpos 950
+  ypos -896
+ }
+ Dot {
+  name Dot49
+  xpos 984
+  ypos -605
+ }
+set N748d4800 [stack 0]
+ Switch {
+  inputs 2
+  which {{parent.meta}}
+  name Switch1
+  xpos 81
+  ypos -609
+ }
+ Dot {
+  name Dot54
+  xpos 115
+  ypos -486
+ }
+ Dot {
+  name Dot52
+  xpos -685
+  ypos -486
+ }
+ Dot {
+  name Dot53
+  xpos -685
+  ypos 3762
+ }
+push $N751abc00
+ Dot {
+  name Dot40
+  xpos 874
+  ypos 258
+ }
+push $Ne5d2d800
+ Dot {
+  name Dot34
+  xpos 624
+  ypos 378
+ }
+ Multiply {
+  inputs 1+1
+  channels rgb
+  value 0
+  maskChannelMask -rgba.red
+  name Multiply1
+  xpos 840
+  ypos 374
+ }
+push $N748d4800
+ OCIOColorSpace {
+  in_colorspace {{"\[exists OCIOColorSpace1.in_colorspace]?OCIOColorSpace1.in_colorspace:0"}}
+  out_colorspace {{"\[exists OCIOColorSpace1.out_colorspace]?OCIOColorSpace1.out_colorspace:0"}}
+  name OCIOColorSpace3
+  xpos 950
+  ypos -490
+ }
+ Dot {
+  name Dot44
+  xpos 984
+  ypos -390
+ }
+set N7487e400 [stack 0]
+ Merge2 {
+  inputs 2
+  operation from
+  bbox B
+  Achannels rgb
+  Bchannels rgb
+  output rgb
+  name Merge8
+  xpos 950
+  ypos 374
+  disable {{"Multiply6.value.r == 0"}}
+ }
+ Dot {
+  name Dot18
+  xpos 984
+  ypos 2658
+ }
+set N7487dc00 [stack 0]
+ ColorLookup {
+  lut {master {}
+    red {curve}
+    green {curve}
+    blue {curve}
+    alpha {}}
+  name ColorLookup2
+  xpos 730
+  ypos 2654
+ }
+push $N751ab800
+ Dot {
+  name Dot38
+  xpos 1204
+  ypos 1842
+ }
+ Dot {
+  name Dot37
+  xpos 544
+  ypos 1842
+ }
+ Dot {
+  name Dot22
+  xpos 544
+  ypos 2271
+ }
+set N7487cc00 [stack 0]
+ Dot {
+  name Dot20
+  xpos 544
+  ypos 2391
+ }
+push $N7487cc00
+ Dot {
+  name Dot17
+  xpos 434
+  ypos 2271
+ }
+set N7487c400 [stack 0]
+ Dot {
+  name Dot13
+  xpos 214
+  ypos 2271
+ }
+ Input {
+  inputs 0
+  name external_grain
+  label "\[value number]"
+  note_font_size 30
+  xpos -150
+  ypos 1716
+  number 4
+ }
+ Dot {
+  name Dot21
+  xpos -116
+  ypos 1938
+ }
+push $Ne5d2c800
+ ColorLookup {
+  channels rgb
+  lut {master {}
+    red {curve}
+    green {curve}
+    blue {curve}
+    alpha {}}
+  name ColorLookup1
+  xpos 730
+  ypos 1502
+ }
+ Dot {
+  name Dot24
+  xpos 764
+  ypos 1746
+ }
+push $N751aac00
+ Dot {
+  name Dot33
+  xpos 324
+  ypos 1386
+ }
+ MergeExpression {
+  inputs 2
+  temp_name0 target
+  temp_expr0 .01
+  expr0 "abs(Ar) > 1e-10 ? Br * (target / Ar) : 0"
+  expr1 "abs(Ag) > 1e-10 ? Bg * (target / Ag) : 0"
+  expr2 "abs(Ab) > 1e-10 ? Bb * (target / Ab) : 0"
+  channel3 none
+  name MergeExpression1
+  xpos 290
+  ypos 1742
+ }
+ Dot {
+  name Dot15
+  xpos 324
+  ypos 1842
+ }
+set N7c8be000 [stack 0]
+ Dot {
+  name Dot25
+  xpos 104
+  ypos 1842
+ }
+ Switch {
+  inputs 2
+  which {{parent.external_grain}}
+  name Switch2
+  xpos 70
+  ypos 1934
+ }
+ Group {
+  name VoronoiScatter
+  xpos 70
+  ypos 2102
+  disable {{!parent.scatter}}
+  addUserKnob {20 User}
+  addUserKnob {41 useGPUIfAvailable l "Use GPU if available" T VoroNoise.useGPUIfAvailable}
+  addUserKnob {41 vectorize l "Vectorize on CPU" -STARTLINE T VoroNoise.vectorize}
+  addUserKnob {15 box}
+  box {{parent.box x1004 0 x1036 -75} {parent.box x1004 100 x1036 120} {parent.box x1004 496 x1036 325} {parent.box x1004 916 x1036 320}}
+  addUserKnob {3 sample_frame l "sample frame"}
+  sample_frame {{parent.sample_frame}}
+  addUserKnob {7 cell_size l "cell size" R 0 100}
+  cell_size {{parent.cell_size}}
+  addUserKnob {6 overlay_pattern l "overlay pattern" -STARTLINE}
+  overlay_pattern {{parent.overlay}}
+  addUserKnob {3 edge_blend_size l "edge blend size"}
+  edge_blend_size {{"clamp(parent.edge_blend_size, 0, 15)"}}
+  addUserKnob {7 amplitude R 0 100}
+  amplitude {{parent.amplitude}}
+  addUserKnob {7 frequency R 0 100}
+  frequency {{parent.frequency}}
+  addUserKnob {41 VoroNoise_Seed l Seed T VoroNoise.VoroNoise_Seed}
+ }
+  Input {
+   inputs 0
+   name Input1
+   xpos 180
+   ypos -879
+  }
+  Dot {
+   name Dot14
+   xpos 214
+   ypos -750
+  }
+set N7c8bd400 [stack 0]
+  Dot {
+   name Dot16
+   xpos 434
+   ypos -750
+  }
+  Remove {
+   name Remove1
+   xpos 400
+   ypos -687
+  }
+  Dot {
+   name Dot6
+   xpos 434
+   ypos -606
+  }
+set N7c8bc800 [stack 0]
+  Dot {
+   name Dot15
+   xpos 654
+   ypos -606
+  }
+set N7c8bc400 [stack 0]
+  Dot {
+   name Dot7
+   xpos 874
+   ypos -606
+  }
+  Noise {
+   output {rgba.red -rgba.green -rgba.blue none}
+   replace true
+   size {{parent.frequency} {"parent.frequency * pixel_aspect"}}
+   zoffset {{"x + 1000"}}
+   gamma 1
+   name Noise1
+   xpos 840
+   ypos -514
+  }
+  Noise {
+   output {-rgba.red rgba.green -rgba.blue none}
+   replace true
+   size {{parent.Noise1.size} {parent.Noise1.size}}
+   zoffset {{x}}
+   gamma 1
+   name Noise2
+   xpos 840
+   ypos -466
+  }
+  Clamp {
+   name Clamp1
+   xpos 840
+   ypos -424
+  }
+  Dot {
+   name Dot11
+   xpos 874
+   ypos -366
+  }
+push $N7c8bc400
+  BlinkScript {
+   ProgramGroup 1
+   KernelDescription "3 \"VoroNoise\" iterate pixelWise 2d0226362393e3b499682a854b2e65abe2a0439bfe3fb4bd762d4d40288d7d4a 2 \"src\" Read Point \"dst\" Write Point 9 \"Frequency\" Float 1 AABIQg== \"Seed\" Int 1 AAAAAA== \"aspect ratio\" Float 1 AACAPw== \"width\" Int 1 AAAAAA== \"height\" Int 1 AAAAAA== \"Randomness\" Float 1 AAAAPw== \"Fast\" Bool 1 AA== \"region\" Float 4 AAAAAAAAAAAAAAAAAAAAAA== \"viewOffset\" Int 1 AAAAAA== 9 \"frequency\" 1 1 Default \"seed\" 1 1 Default \"aspect_ratio\" 1 1 Default \"width\" 1 1 Default \"height\" 1 1 Default \"randomness\" 1 1 Default \"fast\" 1 1 Default \"region\" 4 1 Default \"viewOffset\" 1 1 Default 0"
+   kernelSource "// Voronoi.blink by Ivan Busquets, August 2013, based on libNoise.\n// Modified for DasGrain by Fabian Holtz, April 2019.\n// BDE fork: preserve the original cell pattern or fuse fast sample offsets.\n\n// Keep the legacy signed calculation isolated. Changing its arithmetic to\n// unsigned can change the cell pattern even with the same seed in Nuke 15.\ninline float legacyJitter(int x, int y, int seed) \{\n    int n = (1619 * x + 31337 * y + 1013 * seed) & 0x7fffffff;\n    n = (n >> 13) ^ n;\n    int value = (n * (n * n * 60493 + 19990303) + 1376312589) & 0x7fffffff;\n    return 1.0f - ((float)value / 1073741824.0f);\n\}\n\n// Explicit wrapping and a bounded \[0,1) value for the new pattern.\ninline float uniformNoise(int x, int y, uint seed) \{\n    uint n = 1619u * (uint)x + 31337u * (uint)y + 1013u * seed;\n    n = (n >> 13) ^ n;\n    n = n * (n * n * 60493u + 19990303u) + 1376312589u;\n    return (float)(n >> 8) * (1.0f / 16777216.0f);\n\}\n\nkernel VoroNoise : ImageComputationKernel<ePixelWise> \{\n    Image<eRead> src;\n    Image<eWrite, eAccessPoint> dst;\n\n    param:\n        float frequency;\n        int seed;\n        float aspect_ratio;\n        int width;\n        int height;\n        float randomness;\n        bool fast;\n        float4 region;\n        int viewOffset;\n\n    void define() \{\n        defineParam(frequency, \"Frequency\", 50.0f);\n        defineParam(aspect_ratio, \"aspect ratio\", 1.0f);\n        defineParam(seed, \"Seed\", 0);\n        defineParam(randomness, \"Randomness\", 0.5f);\n        defineParam(fast, \"Fast\", false);\n    \}\n\n    void process(int2 pos) \{\n        SampleType(dst) sample(0.0f);\n        if (width <= 0 || height <= 0 || !(aspect_ratio > 0) || !(frequency > 0)) \{\n            dst() = sample;\n            return;\n        \}\n\n        float x = pos.x * aspect_ratio * frequency / width;\n        float y = pos.y * frequency / width;\n        float best = 2147483647.0f;\n        float winnerX = 0;\n        float winnerY = 0;\n        if (fast) \{\n            // With jitter bounded by 0.5 the nearest lattice vertex after\n            // jitter is within sqrt(2). Any cell outside this 4x4 window\n            // is at least 1.5 away on one axis.\n            int ix = (int)floor(x);\n            int iy = (int)floor(y);\n            int cellX = 0;\n            int cellY = 0;\n            for (int j = iy - 1; j <= iy + 2; ++j) \{\n                for (int i = ix - 1; i <= ix + 2; ++i) \{\n                    float px = i + uniformNoise(i, j, (uint)seed) - 0.5f;\n                    float py = j + uniformNoise(i, j, (uint)seed + 1u) - 0.5f;\n                    float dx = px - x;\n                    float dy = py - y;\n                    float d = dx * dx + dy * dy;\n                    if (d < best) \{\n                        best = d;\n                        cellX = i;\n                        cellY = j;\n                        winnerX = px;\n                        winnerY = py;\n                    \}\n                \}\n            \}\n            // One rigid translation per cell. The existing impulse distortion\n            // and edge-blend transforms transport this offset field unchanged.\n            uint s = (uint)seed + 2u + 17u * (uint)viewOffset;\n            float u = uniformNoise(cellX, cellY, s);\n            float v = uniformNoise(cellX, cellY, s + 1u);\n            sample.x = (region.x + u * (region.z - region.x)) / width - winnerX / aspect_ratio / frequency;\n            sample.y = (region.y + v * (region.w - region.y)) / height - winnerY / height * width / frequency;\n        \} else \{\n            // Match v1.8 scan order, tie break, seed arithmetic and UV rounding.\n            int ix = (x > 0.0f) ? x : x - 1;\n            int iy = (y > 0.0f) ? y : y - 1;\n            for (int j = iy - 2; j <= iy + 2; ++j) \{\n                for (int i = ix - 2; i <= ix + 2; ++i) \{\n                    float px = i + (legacyJitter(i, j, seed) + 1) * randomness + (1 - randomness) - 1;\n                    float py = j + (legacyJitter(i, j, seed + 1) + 1) * randomness + (1 - randomness) - 1;\n                    float dx = px - x;\n                    float dy = py - y;\n                    float d = dx * dx + dy * dy;\n                    if (d < best) \{\n                        best = d;\n                        winnerX = px;\n                        winnerY = py;\n                    \}\n                \}\n            \}\n            sample.x = winnerX / aspect_ratio / frequency;\n            sample.y = winnerY / height * width / frequency;\n        \}\n        dst() = sample;\n    \}\n\};\n"
+   rebuild ""
+   VoroNoise_Frequency {{"parent.cell_size >= 1 ? width / parent.cell_size : 0"}}
+   VoroNoise_Seed {{"(x + (parent.parent.stereo == 2 ? \[lsearch \[value root.views] \[view]] / 2 : 0)) * 5"}}
+   "VoroNoise_aspect ratio" {{pixel_aspect}}
+   VoroNoise_width {{width}}
+   VoroNoise_height {{height}}
+   VoroNoise_Fast {{"parent.parent.scatter_mode == 1"}}
+   VoroNoise_region {{"parent.box.x + (parent.cell_size / 2 + ceil(parent.edge_blend_size / 2) + parent.amplitude / 2 + .5)"} {"parent.box.y + (parent.cell_size / 2 + ceil(parent.edge_blend_size / 2) + parent.amplitude * pixel_aspect / 2 + .5)"} {"parent.box.r - (parent.cell_size / 2 + floor(parent.edge_blend_size / 2) + parent.amplitude / 2 + .5)"} {"parent.box.t - (parent.cell_size / 2 + floor(parent.edge_blend_size / 2) + parent.amplitude * pixel_aspect / 2 + .5)"}}
+   VoroNoise_viewOffset {{"parent.parent.stereo == 1 ? \[lsearch \[value root.views] \[view]] : 0"}}
+   rebuild_finalise ""
+   name VoroNoise
+   xpos 620
+   ypos -520
+  }
+  Copy {
+   inputs 2
+   from0 rgba.red
+   to0 forward.u
+   from1 rgba.green
+   to1 forward.v
+   name Copy1
+   xpos 620
+   ypos -382
+   disable {{"parent.amplitude == 0"}}
+  }
+  IDistort {
+   uv forward
+   uv_offset 0.5
+   uv_scale {{parent.amplitude} {"uv_scale.w * pixel_aspect"}}
+   filter impulse
+   name IDistort1
+   xpos 620
+   ypos -280
+   disable {{"parent.amplitude == 0"}}
+  }
+  Dot {
+   name Dot5
+   xpos 654
+   ypos -246
+  }
+  NoTimeBlur {
+   rounding floor
+   name NoTimeBlur3
+   xpos 620
+   ypos -154
+  }
+  Transform {
+   translate {{"floor((x * size) % 1 * (size)) - int(size / 2)"} {"floor(x % 1 * (size)) - int(size/2)"}}
+   filter impulse
+   black_outside false
+   name Transform1
+   xpos 620
+   ypos -58
+   disable {{"parent.edge_blend_size < 1"}}
+   addUserKnob {20 User}
+   addUserKnob {3 size}
+   size {{"parent.edge_blend_size + 1"}}
+  }
+  Dot {
+   name Dot9
+   xpos 654
+   ypos 42
+  }
+set N7c875000 [stack 0]
+push $N7c8bc800
+  Expression {
+   expr0 "(x + .5) / width"
+   expr1 "(y + .5) / height"
+   expr2 0
+   name STMapGenerator
+   xpos 400
+   ypos -514
+  }
+  NoTimeBlur {
+   rounding floor
+   name NoTimeBlur2
+   xpos 400
+   ypos -154
+  }
+  Merge2 {
+   inputs 2
+   operation from
+   Achannels {rgba.red rgba.green -rgba.blue none}
+   Bchannels {rgba.red rgba.green -rgba.blue none}
+   output {rgba.red rgba.green -rgba.blue none}
+   name Merge2
+   disable {{"parent.parent.scatter_mode == 1"}}
+   xpos 400
+   ypos 38
+  }
+  Dot {
+   name Dot10
+   xpos 434
+   ypos 210
+  }
+push $N7c875000
+  Expression {
+   temp_name0 view_index
+   temp_expr0 "parent.parent.stereo == 1 ? \[lsearch \[value root.views] \[view]] / 2 : 0"
+   expr0 "random((r + view_index) * 1000000, 0) * (maxx - minx) + minx"
+   expr1 "random((g + view_index) * 1000000, 0) * (maxy - miny) + miny"
+   channel2 none
+   channel3 none
+   name Expression3
+   disable {{"parent.parent.scatter_mode == 1"}}
+   xpos 620
+   ypos 110
+   addUserKnob {20 User}
+   addUserKnob {7 frequency R 0 100}
+   frequency {{parent.parent.cell_size}}
+   addUserKnob {7 multiplier R 0 3}
+   multiplier 0.5
+   addUserKnob {15 shrink}
+   shrink {{"frequency * multiplier + ceil(parent.edge_blend_size / 2) + IDistort1.uv_scale.w / 2"} {"frequency * multiplier + ceil(parent.edge_blend_size / 2) + IDistort1.uv_scale.h / 2"} {"frequency * multiplier + floor(parent.edge_blend_size / 2) + IDistort1.uv_scale.w / 2"} {"frequency * multiplier + floor(parent.edge_blend_size / 2) + IDistort1.uv_scale.h / 2"}}
+   addUserKnob {26 ""}
+   addUserKnob {7 minx}
+   minx {{"(parent.box.x + shrink.x + .5) / width"}}
+   addUserKnob {7 maxx}
+   maxx {{"(parent.box.r - shrink.r - .5) / width"}}
+   addUserKnob {7 miny}
+   miny {{"(parent.box.y + shrink.y + .5) / height"}}
+   addUserKnob {7 maxy}
+   maxy {{"(parent.box.t - shrink.t - .5) / height"}}
+  }
+  Merge2 {
+   inputs 2
+   operation plus
+   Achannels {rgba.red rgba.green -rgba.blue none}
+   Bchannels {rgba.red rgba.green -rgba.blue none}
+   output {rgba.red rgba.green -rgba.blue none}
+   name Merge3
+   xpos 620
+   ypos 206
+  }
+  Expression {
+   expr0 "maxx > minx ? (r + (maxx - minx) - minx) % (maxx - minx) + minx : 0"
+   expr1 "maxy > miny ? (g + (maxy - miny) - miny) % (maxy - miny) + miny : 0"
+   channel2 none
+   channel3 none
+   name Expression7
+   xpos 620
+   ypos 278
+   addUserKnob {20 User}
+   addUserKnob {7 minx}
+   minx {{"(parent.box.x + rint(x % 1 * parent.edge_blend_size) + .5) / width"}}
+   addUserKnob {7 maxx}
+   maxx {{"(parent.box.r + rint(x % 1 * parent.edge_blend_size) - .5) / width"}}
+   addUserKnob {7 miny}
+   miny {{"(parent.box.y + rint(x % 1 * parent.edge_blend_size) + .5) / height"}}
+   addUserKnob {7 maxy}
+   maxy {{"(parent.box.t + rint(x % 1 * parent.edge_blend_size) - .5) / height"}}
+  }
+  Dot {
+   name Dot3
+   xpos 654
+   ypos 354
+  }
+set N7b8a2c00 [stack 0]
+  Dot {
+   name Dot13
+   xpos 654
+   ypos 546
+  }
+push $N7b8a2c00
+  Dot {
+   name Dot8
+   xpos 874
+   ypos 354
+  }
+  Blur {
+   channels rgb
+   size {{pixel_aspect} 1}
+   name Blur1
+   label "\[value size]"
+   xpos 840
+   ypos 440
+  }
+  Difference {
+   inputs 2
+   name Difference2
+   xpos 840
+   ypos 536
+  }
+  Expression {
+   channel0 {none none none rgba.alpha}
+   expr0 "a > 1e-9"
+   channel1 none
+   channel2 none
+   channel3 none
+   name Expression2
+   xpos 840
+   ypos 614
+  }
+  Shuffle {
+   red alpha
+   green alpha
+   blue alpha
+   name Shuffle1
+   label "\[value in]:\[value out]"
+   xpos 840
+   ypos 680
+  }
+  Dot {
+   name Dot4
+   xpos 874
+   ypos 762
+  }
+push $N7b8a2c00
+push $N7c8bd400
+  FrameHold {
+   first_frame {{parent.sample_frame}}
+   name FrameHold1
+   xpos 180
+   ypos -256
+  }
+  NoTimeBlur {
+   rounding floor
+   name NoTimeBlur1
+   xpos 180
+   ypos -154
+  }
+set DGheld [stack 0]
+  STMap {
+   inputs 2
+   channels rgb
+   uv rgb
+   filter impulse
+   name STMap1
+   xpos 180
+   ypos 350
+  }
+set N7b8a0800 [stack 0]
+  TimeBlur {
+   divisions {{"max(Transform1.size == 1 ? 2 : pow2(Transform1.size), 1)"}}
+   shutter 1
+   shuttercustomoffset {{"1 / divisions / 2"}}
+   name TimeBlur1
+   xpos 180
+   ypos 446
+   disable {{"parent.edge_blend_size < 1"}}
+  }
+set N7b8a0400 [stack 0]
+push $N7b8a0800
+  Dot {
+   name Dot1
+   xpos -6
+   ypos 354
+  }
+  Difference {
+   inputs 2
+   name Difference1
+   xpos -40
+   ypos 440
+  }
+  Expression {
+   channel0 {none none none rgba.alpha}
+   expr0 "a > 1e-10"
+   channel1 none
+   channel2 none
+   channel3 none
+   name Expression1
+   xpos -40
+   ypos 494
+  }
+  Blur {
+   channels alpha
+   size {{parent.edge_blend_size}}
+   name Blur2
+   xpos -40
+   ypos 536
+  }
+  Grade {
+   channels alpha
+   blackpoint 0.5
+   white_clamp true
+   name Grade2
+   xpos -40
+   ypos 584
+  }
+  Dot {
+   name Dot2
+   xpos -6
+   ypos 666
+  }
+push $N7b8a0400
+  Grade {
+   inputs 1+1
+   white 1.4
+   black_clamp false
+   name Grade1
+   xpos 180
+   ypos 662
+   disable {{"parent.edge_blend_size < 1"}}
+  }
+  Merge2 {
+   inputs 2
+   Achannels rgb
+   Bchannels rgb
+   output rgb
+   name Merge1
+   xpos 180
+   ypos 758
+   disable {{!parent.overlay_pattern}}
+  }
+push $DGheld
+  Expression {
+   channel0 {none none none rgba.alpha}
+   expr0 1
+   channel1 none
+   channel2 none
+   channel3 none
+   name UnitWeight
+   xpos -390
+   ypos 360
+  }
+  Crop {
+   box {{"max(ceil(parent.box.x),NoTimeBlur1.bbox.x)"} {"max(ceil(parent.box.y),NoTimeBlur1.bbox.y)"} {"min(floor(parent.box.r),NoTimeBlur1.bbox.r)"} {"min(floor(parent.box.t),NoTimeBlur1.bbox.t)"}}
+   reformat true
+   name SourceArea
+   xpos -390
+   ypos 480
+  }
+  Reformat {
+   type "to box"
+   box_width 1
+   box_height 1
+   box_fixed true
+   resize distort
+   filter cubic
+   name SourceMean
+   xpos -390
+   ypos 610
+  }
+push $DGheld
+  BlinkScript {
+   inputs 2
+   ProgramGroup 1
+   KernelDescription "3 \"PatchScatter\" iterate pixelWise b0921ed9d65928ef3bef41c2c07ac6ddd59e5ab06d642a92099678d73cdaaca5 3 \"src\" Read Random \"average\" Read Random \"dst\" Write Point 9 \"box\" Float 4 AAAAAAAAAAAAAAAAAAAAAA== \"aspect\" Float 1 AAAAAA== \"cellSize\" Float 1 AAAAAA== \"feather\" Float 1 AAAAAA== \"distortion\" Float 1 AAAAAA== \"waveSize\" Float 1 AAAAAA== \"patternSeed\" Int 1 AAAAAA== \"offsetView\" Int 1 AAAAAA== \"overlay\" Bool 1 AA== 9 \"box\" 4 1 Default \"aspect\" 1 1 Default \"cellSize\" 1 1 Default \"feather\" 1 1 Default \"distortion\" 1 1 Default \"waveSize\" 1 1 Default \"patternSeed\" 1 1 Default \"offsetView\" 1 1 Default \"overlay\" 1 1 Default 16 \"pitch\" Float 1 1 AAAAAA== \"radius\" Float 1 1 AAAAAA== \"warp\" Float 1 1 AAAAAA== \"cs\" Float 1 1 AAAAAA== \"sn\" Float 1 1 AAAAAA== \"phaseX\" Float 1 1 AAAAAA== \"phaseY\" Float 1 1 AAAAAA== \"left\" Int 1 1 AAAAAA== \"bottom\" Int 1 1 AAAAAA== \"right\" Int 1 1 AAAAAA== \"top\" Int 1 1 AAAAAA== \"rangeX\" Int 1 1 AAAAAA== \"rangeY\" Int 1 1 AAAAAA== \"padX\" Int 1 1 AAAAAA== \"padY\" Int 1 1 AAAAAA== \"seed\" Int 1 1 AAAAAA=="
+   kernelSource "// Scatter normalized grain by integer translation. Rotate and bend the\n// patch boundaries only. The camera's RGB samples and pixel grid stay intact.\ninline float randomUnit(int i, int j, uint seed) \{\n    uint n = (uint)i * 0x9e3779b9u ^ (uint)j * 0x85ebca6bu ^ seed;\n    n ^= n >> 16;\n    n *= 0x7feb352du;\n    n ^= n >> 15;\n    n *= 0x846ca68bu;\n    n ^= n >> 16;\n    return (float)(n >> 8) * (1.0f / 16777216.0f);\n\}\n\ninline float transition(float fraction, float margin) \{\n    if (margin <= 0.0f) return fraction >= 0.5f ? 1.0f : 0.0f;\n    float t = clamp((fraction - 0.5f) * (0.5f / margin) + 0.5f, 0.0f, 1.0f);\n    return t * t * (3.0f - 2.0f * t);\n\}\n\nkernel PatchScatter : ImageComputationKernel<ePixelWise> \{\n    Image<eRead, eAccessRandom, eEdgeClamped> src;\n    Image<eRead, eAccessRandom, eEdgeClamped> average;\n    Image<eWrite> dst;\n\n    param:\n        float4 box;\n        float aspect;\n        float cellSize;\n        float feather;\n        float distortion;\n        float waveSize;\n        int patternSeed;\n        int offsetView;\n        bool overlay;\n\n    local:\n        float pitch, radius, warp, cs, sn, phaseX, phaseY;\n        int left, bottom, right, top, rangeX, rangeY, padX, padY;\n        int seed;\n\n    void init() \{\n        left = max(src.bounds.x1, (int)ceil(box.x));\n        bottom = max(src.bounds.y1, (int)ceil(box.y));\n        right = min(src.bounds.x2, (int)floor(box.z));\n        top = min(src.bounds.y2, (int)floor(box.w));\n        float span = min((right - left - 2) * aspect, (float)(top - bottom - 2));\n        // Reserve room for the corners of a rotated patch, including both\n        // overlap and distortion. Fit small sample areas without UV wrapping.\n        pitch = max(1.0f, min(cellSize, 0.42f * span));\n        radius = min(feather, 0.22f * pitch);\n        warp = max(0.0f, min(distortion * 0.5f, 0.07f * span));\n        float reach = 1.415f * (0.5f * pitch + radius) + warp;\n        padX = (int)ceil(reach / max(aspect, 0.001f));\n        padY = (int)ceil(reach);\n        rangeX = max(1, right - left - 2 * padX);\n        rangeY = max(1, top - bottom - 2 * padY);\n        // A rigid rotation and random phase per frame break up fixed seams.\n        uint key = (uint)patternSeed * 0x9e3779b9u;\n        float angle = 1.57079633f * randomUnit(7, 11, key);\n        cs = cos(angle);\n        sn = sin(angle);\n        phaseX = randomUnit(31, 5, key);\n        phaseY = randomUnit(13, 53, key);\n        seed = key + 0x27d4eb2du * (uint)offsetView;\n    \}\n\n    void process(int2 pos) \{\n        float4 result(0.0f);\n        if (right <= left || top <= bottom || !(aspect > 0.0f)) \{\n            dst() = result;\n            return;\n        \}\n        float x = pos.x * aspect;\n        float y = pos.y;\n        if (warp > 0.0f) \{\n            float k = 1.0f / max(1.0f, waveSize);\n            x += warp * sin((y + 0.37f * x) * k + phaseY * 6.28f);\n            y += warp * sin((pos.x * aspect - 0.53f * y) * k + phaseX * 6.28f);\n        \}\n        float u = (cs * x - sn * y) / pitch + phaseX;\n        float v = (sn * x + cs * y) / pitch + phaseY;\n        int i = (int)floor(u);\n        int j = (int)floor(v);\n        float a = transition(u - i, radius / pitch);\n        float b = transition(v - j, radius / pitch);\n        float energy = 0.0f;\n        for (int dy = 0; dy <= 1; ++dy) \{\n            for (int dx = 0; dx <= 1; ++dx) \{\n                float w = (dx == 0 ? 1.0f - a : a) * (dy == 0 ? 1.0f - b : b);\n                if (w > 0.0f) \{\n                    int cx = i + dx;\n                    int cy = j + dy;\n                    float p = (cx - phaseX) * pitch;\n                    float q = (cy - phaseY) * pitch;\n                    int ox = (int)floor((cs * p + sn * q) / aspect + 0.5f);\n                    int oy = (int)floor((cs * q - sn * p) + 0.5f);\n                    int sx = left + padX + (int)(randomUnit(cx, cy, seed) * rangeX);\n                    int sy = bottom + padY + (int)(randomUnit(cx, cy, seed + 1u) * rangeY);\n                    int xx = clamp(pos.x - ox + sx, left, right - 1);\n                    int yy = clamp(pos.y - oy + sy, bottom, top - 1);\n                    result += src(xx, yy) * w;\n                    energy += w * w;\n                \}\n            \}\n        \}\n        // Unit sum of squared weights maintains variance at edges and corners\n        // for independent zero-mean patches. No extra time samples or gain pass.\n        if (energy < 1.0f) \{\n            // Apply gain only to variation about the held-box mean.\n            // Otherwise a constant RGB offset prints the lattice into the plate.\n            float4 dc = average(0, 0);\n            dc /= max(dc.w, 1.0e-8f);\n            result = dc + (result - dc) / sqrt(max(energy, 0.25f));\n        \}\n        if (overlay) \{\n            float seam = min(fabs(u - i - 0.5f), fabs(v - j - 0.5f)) * pitch;\n            if (seam < max(radius, 0.7f)) result.x += 0.08f;\n        \}\n        result.w = src(pos.x, pos.y).w;\n        dst() = result;\n    \}\n\};\n"
+   rebuild ""
+   PatchScatter_box {{SourceArea.box.x} {SourceArea.box.y} {SourceArea.box.r} {SourceArea.box.t}}
+   PatchScatter_aspect {{pixel_aspect}}
+   PatchScatter_cellSize {{parent.cell_size}}
+   PatchScatter_feather {{parent.edge_blend_size}}
+   PatchScatter_distortion {{parent.amplitude}}
+   PatchScatter_waveSize {{parent.frequency}}
+   PatchScatter_patternSeed {{"(floor(frame) + (parent.parent.stereo == 2 ? \[lsearch \[value root.views] \[view]] / 2 : 0)) * 5"}}
+   PatchScatter_offsetView {{VoroNoise.VoroNoise_viewOffset}}
+   PatchScatter_overlay {{parent.overlay_pattern}}
+   rebuild_finalise ""
+   useGPUIfAvailable {{VoroNoise.useGPUIfAvailable}}
+   name PatchScatter
+   xpos -236
+   ypos 720
+  }
+  Switch {
+   inputs 2
+   which {{"parent.parent.scatter_mode == 0 ? 0 : 1"}}
+   name Pattern
+   xpos 180
+   ypos 806
+  }
+  Assert {
+   expression {{"parent.cell_size >= 1 && parent.parent.edge_blend_size >= 0 && parent.parent.edge_blend_size <= 15 && (parent.parent.scatter_mode == 0 ? SourceArea.box.r - SourceArea.box.x >= 8 && SourceArea.box.t - SourceArea.box.y >= 8 : Expression3.maxx > Expression3.minx && Expression3.maxy > Expression3.miny)"}}
+   message "Use cells of at least 1 px, edge blend 0–15 and a box inside the image. Patch blend needs 8 by 8 px. Voronoi needs room for cells and margins."
+   name error
+   xpos 180
+   ypos 854
+  }
+  Output {
+   name Output1
+   xpos 180
+   ypos 950
+  }
+ end_group
+set DGscatter [stack 0]
+ Multiply {
+  inputs 1+1
+  channels rgb
+  value 1.8
+  maskChannelMask {{{parent.Merge9.maskChannelMask}}}
+  invert_mask {{!Merge9.invert_mask}}
+  name Multiply7
+  xpos 70
+  ypos 2315
+  disable {{"!maskChannelMask || !\[exists parent.input3.name]"}}
+ }
+ Dot {
+  name Dot23
+  xpos 104
+  ypos 2391
+ }
+push $N7487c400
+push $N7c8be000
+ Multiply {
+  inputs 1+1
+  channels rgb
+  value 1.8
+  maskChannelMask {{{parent.Merge9.maskChannelMask}}}
+  invert_mask {{parent.Merge9.invert_mask}}
+  name Multiply2
+  xpos 290
+  ypos 2315
+  disable {{"!maskChannelMask || (!parent.scatter && !parent.external_grain)"}}
+ }
+ Merge2 {
+  inputs 2+1
+  operation copy
+  Achannels rgb
+  Bchannels rgb
+  output rgb
+  maskChannelMask -rgba.alpha
+  name Merge9
+  xpos 290
+  ypos 2387
+  disable {{"!(parent.scatter || parent.external_grain)"}}
+ }
+push $N7487c400
+push $DGscatter
+ Copy {
+  inputs 2
+  from0 {{{parent.Merge9.maskChannelMask}}}
+  to0 rgba.alpha
+  name ReplacementWeight
+  xpos -170
+  ypos 2270
+ }
+push $N7c8be000
+ MergeExpression {
+  inputs 2
+  temp_name0 mixWeight
+  temp_expr0 "clamp(Merge9.invert_mask ? 1 - Aa : Aa, 0, 1)"
+  temp_name1 gain
+  temp_expr1 "parent.mask_mix == 1 ? 1 : 1 / sqrt(mixWeight * mixWeight + (1 - mixWeight) * (1 - mixWeight))"
+  expr0 "((1 - mixWeight) * Br + mixWeight * Ar) * gain"
+  expr1 "((1 - mixWeight) * Bg + mixWeight * Ag) * gain"
+  expr2 "((1 - mixWeight) * Bb + mixWeight * Ab) * gain"
+  channel3 none
+  name BlendNormalized
+  xpos -170
+  ypos 2387
+ }
+ Switch {
+  inputs 2
+  which {{"parent.mask_mix != 2 && (parent.scatter || parent.external_grain) && Merge9.maskChannelMask && \[exists parent.input3.name] ? 0 : 1"}}
+  name MaskMode
+  xpos 290
+  ypos 2440
+ }
+ Dot {
+  name Dot11
+  xpos 324
+  ypos 2490
+ }
+set N7b9d0400 [stack 0]
+ MergeExpression {
+  inputs 2
+  temp_name0 reverse
+  temp_expr0 "1 / MergeExpression1.temp_expr0"
+  expr0 "Br * Ar * reverse"
+  expr1 "Bg * Ag * reverse"
+  expr2 "Bb * Ab * reverse"
+  name MergeExpression2
+  xpos 290
+  ypos 2654
+ }
+ Dot {
+  name Dot8
+  xpos 324
+  ypos 2850
+ }
+push $N7487dc00
+ Merge2 {
+  inputs 2
+  operation plus
+  bbox B
+  Achannels rgb
+  Bchannels rgb
+  output rgb
+  name Merge3
+  xpos 950
+  ypos 2846
+ }
+ Dot {
+  name Dot42
+  xpos 984
+  ypos 3018
+ }
+set N7b96f000 [stack 0]
+ OCIOColorSpace {
+  in_colorspace {{"\[exists OCIOColorSpace1.out_colorspace]?OCIOColorSpace1.out_colorspace:0"}}
+  out_colorspace {{"\[exists OCIOColorSpace1.in_colorspace]?OCIOColorSpace1.in_colorspace:0"}}
+  name OCIOColorSpace4
+  xpos 950
+  ypos 3086
+ }
+ Dot {
+  name Dot19
+  xpos 984
+  ypos 3162
+ }
+set N7b96e800 [stack 0]
+ Dot {
+  name Dot41
+  xpos 1204
+  ypos 3162
+ }
+set N7b96e400 [stack 0]
+ Dot {
+  name Dot36
+  xpos 1314
+  ypos 3162
+ }
+ Blur {
+  channels rgb
+  size 1
+  name Blur1
+  xpos 1280
+  ypos 3254
+ }
+push $N7b96e400
+ Merge2 {
+  inputs 2
+  operation difference
+  bbox B
+  Achannels rgb
+  Bchannels rgb
+  output rgb
+  name Merge10
+  xpos 1170
+  ypos 3254
+ }
+ Multiply {
+  channels rgb
+  value 50
+  name Multiply3
+  xpos 1170
+  ypos 3302
+ }
+ Dot {
+  name Dot43
+  xpos 1204
+  ypos 3402
+ }
+push $N7487e400
+ Dot {
+  name Dot45
+  xpos 1424
+  ypos -390
+ }
+push $N7b96f000
+ Merge2 {
+  inputs 2
+  operation from
+  Achannels rgb
+  Bchannels rgb
+  output rgb
+  name Merge11
+  xpos 1390
+  ypos 3014
+ }
+ Dot {
+  name Dot46
+  xpos 1424
+  ypos 3522
+ }
+push $N7b9d0400
+ Dot {
+  name Dot14
+  xpos 104
+  ypos 2490
+ }
+ Dot {
+  name Dot12
+  xpos 104
+  ypos 3402
+ }
+push $N99766400
+ Dot {
+  name Dot47
+  xpos -556
+  ypos -390
+ }
+push $Ne5d2fc00
+ Merge2 {
+  inputs 2
+  operation from
+  Achannels rgb
+  Bchannels rgb
+  output rgb
+  name Merge12
+  xpos -590
+  ypos -202
+ }
+ Dot {
+  name Dot10
+  xpos -556
+  ypos 3522
+ }
+push $N7b96e800
+ Switch {
+  inputs 5
+  which {{output}}
+  name Output
+  xpos 950
+  ypos 3656
+  addUserKnob {20 User}
+  addUserKnob {4 output M {"regrained comp" "plate grain" "normalised grain" "adapted grain" "grain QC"}}
+ }
+ CopyMetaData {
+  inputs 2
+  mergeMode "Meta only"
+  name CopyMetaData1
+  xpos 950
+  ypos 3758
+ }
+ Output {
+  name Output1
+  xpos 950
+  ypos 3854
+ }
+end_group

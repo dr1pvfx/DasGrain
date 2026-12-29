@@ -1,0 +1,50 @@
+push $N751ab800
+push $Ne5d2d000
+ Copy {
+  inputs 2
+  from0 {{{parent.ChannelMerge1.A}}}
+  to0 rgba.alpha
+  name AnalysisMask
+  xpos -660
+  ypos 824
+  disable {{!from0}}
+ }
+ Expression {
+  temp_name0 requested
+  temp_expr0 -99999
+  expr0 r
+  expr1 g
+  expr2 b
+  expr3 a
+  name CleanProbe
+  xpos -660
+  ypos 1030
+ }
+set DGlevels [stack 0]
+push $N751aac00
+ Expression {
+  temp_name0 requested
+  temp_expr0 -99999
+  expr0 r
+  expr1 g
+  expr2 b
+  name GrainProbe
+  xpos -500
+  ypos 1030
+ }
+push $DGlevels
+ Merge2 {
+  inputs 2
+  operation plus
+  name ReadBoth
+  xpos -660
+  ypos 1130
+ }
+ CurveTool {
+  avgframes 0
+  channels rgba
+  ROI {0 0 1 1}
+  name ProbeRequest
+  xpos -660
+  ypos 1220
+ }

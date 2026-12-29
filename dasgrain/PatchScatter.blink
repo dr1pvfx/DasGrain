@@ -1,0 +1,121 @@
+// Scatter normalized grain by integer translation. Rotate and bend the
+// patch boundaries only. The camera's RGB samples and pixel grid stay intact.
+inline float randomUnit(int i, int j, uint seed) {
+    uint n = (uint)i * 0x9e3779b9u ^ (uint)j * 0x85ebca6bu ^ seed;
+    n ^= n >> 16;
+    n *= 0x7feb352du;
+    n ^= n >> 15;
+    n *= 0x846ca68bu;
+    n ^= n >> 16;
+    return (float)(n >> 8) * (1.0f / 16777216.0f);
+}
+
+inline float transition(float fraction, float margin) {
+    if (margin <= 0.0f) return fraction >= 0.5f ? 1.0f : 0.0f;
+    float t = clamp((fraction - 0.5f) * (0.5f / margin) + 0.5f, 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+kernel PatchScatter : ImageComputationKernel<ePixelWise> {
+    Image<eRead, eAccessRandom, eEdgeClamped> src;
+    Image<eRead, eAccessRandom, eEdgeClamped> average;
+    Image<eWrite> dst;
+
+    param:
+        float4 box;
+        float aspect;
+        float cellSize;
+        float feather;
+        float distortion;
+        float waveSize;
+        int patternSeed;
+        int offsetView;
+        bool overlay;
+
+    local:
+        float pitch, radius, warp, cs, sn, phaseX, phaseY;
+        int left, bottom, right, top, rangeX, rangeY, padX, padY;
+        int seed;
+
+    void init() {
+        left = max(src.bounds.x1, (int)ceil(box.x));
+        bottom = max(src.bounds.y1, (int)ceil(box.y));
+        right = min(src.bounds.x2, (int)floor(box.z));
+        top = min(src.bounds.y2, (int)floor(box.w));
+        float span = min((right - left - 2) * aspect, (float)(top - bottom - 2));
+        // Reserve room for the corners of a rotated patch, including both
+        // overlap and distortion. Fit small sample areas without UV wrapping.
+        pitch = max(1.0f, min(cellSize, 0.42f * span));
+        radius = min(feather, 0.22f * pitch);
+        warp = max(0.0f, min(distortion * 0.5f, 0.07f * span));
+        float reach = 1.415f * (0.5f * pitch + radius) + warp;
+        padX = (int)ceil(reach / max(aspect, 0.001f));
+        padY = (int)ceil(reach);
+        rangeX = max(1, right - left - 2 * padX);
+        rangeY = max(1, top - bottom - 2 * padY);
+        // A rigid rotation and random phase per frame break up fixed seams.
+        uint key = (uint)patternSeed * 0x9e3779b9u;
+        float angle = 1.57079633f * randomUnit(7, 11, key);
+        cs = cos(angle);
+        sn = sin(angle);
+        phaseX = randomUnit(31, 5, key);
+        phaseY = randomUnit(13, 53, key);
+        seed = key + 0x27d4eb2du * (uint)offsetView;
+    }
+
+    void process(int2 pos) {
+        float4 result(0.0f);
+        if (right <= left || top <= bottom || !(aspect > 0.0f)) {
+            dst() = result;
+            return;
+        }
+        float x = pos.x * aspect;
+        float y = pos.y;
+        if (warp > 0.0f) {
+            float k = 1.0f / max(1.0f, waveSize);
+            x += warp * sin((y + 0.37f * x) * k + phaseY * 6.28f);
+            y += warp * sin((pos.x * aspect - 0.53f * y) * k + phaseX * 6.28f);
+        }
+        float u = (cs * x - sn * y) / pitch + phaseX;
+        float v = (sn * x + cs * y) / pitch + phaseY;
+        int i = (int)floor(u);
+        int j = (int)floor(v);
+        float a = transition(u - i, radius / pitch);
+        float b = transition(v - j, radius / pitch);
+        float energy = 0.0f;
+        for (int dy = 0; dy <= 1; ++dy) {
+            for (int dx = 0; dx <= 1; ++dx) {
+                float w = (dx == 0 ? 1.0f - a : a) * (dy == 0 ? 1.0f - b : b);
+                if (w > 0.0f) {
+                    int cx = i + dx;
+                    int cy = j + dy;
+                    float p = (cx - phaseX) * pitch;
+                    float q = (cy - phaseY) * pitch;
+                    int ox = (int)floor((cs * p + sn * q) / aspect + 0.5f);
+                    int oy = (int)floor((cs * q - sn * p) + 0.5f);
+                    int sx = left + padX + (int)(randomUnit(cx, cy, seed) * rangeX);
+                    int sy = bottom + padY + (int)(randomUnit(cx, cy, seed + 1u) * rangeY);
+                    int xx = clamp(pos.x - ox + sx, left, right - 1);
+                    int yy = clamp(pos.y - oy + sy, bottom, top - 1);
+                    result += src(xx, yy) * w;
+                    energy += w * w;
+                }
+            }
+        }
+        // Unit sum of squared weights maintains variance at edges and corners
+        // for independent zero-mean patches. No extra time samples or gain pass.
+        if (energy < 1.0f) {
+            // Apply gain only to variation about the held-box mean.
+            // Otherwise a constant RGB offset prints the lattice into the plate.
+            float4 dc = average(0, 0);
+            dc /= max(dc.w, 1.0e-8f);
+            result = dc + (result - dc) / sqrt(max(energy, 0.25f));
+        }
+        if (overlay) {
+            float seam = min(fabs(u - i - 0.5f), fabs(v - j - 0.5f)) * pitch;
+            if (seam < max(radius, 0.7f)) result.x += 0.08f;
+        }
+        result.w = src(pos.x, pos.y).w;
+        dst() = result;
+    }
+};

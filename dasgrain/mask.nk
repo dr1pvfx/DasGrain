@@ -1,0 +1,32 @@
+push $N7487c400
+push $DGscatter
+ Copy {
+  inputs 2
+  from0 {{{parent.Merge9.maskChannelMask}}}
+  to0 rgba.alpha
+  name ReplacementWeight
+  xpos -170
+  ypos 2270
+ }
+push $N7c8be000
+ MergeExpression {
+  inputs 2
+  temp_name0 mixWeight
+  temp_expr0 "clamp(Merge9.invert_mask ? 1 - Aa : Aa, 0, 1)"
+  temp_name1 gain
+  temp_expr1 "parent.mask_mix == 1 ? 1 : 1 / sqrt(mixWeight * mixWeight + (1 - mixWeight) * (1 - mixWeight))"
+  expr0 "((1 - mixWeight) * Br + mixWeight * Ar) * gain"
+  expr1 "((1 - mixWeight) * Bg + mixWeight * Ag) * gain"
+  expr2 "((1 - mixWeight) * Bb + mixWeight * Ab) * gain"
+  channel3 none
+  name BlendNormalized
+  xpos -170
+  ypos 2387
+ }
+ Switch {
+  inputs 2
+  which {{"parent.mask_mix != 2 && (parent.scatter || parent.external_grain) && Merge9.maskChannelMask && \[exists parent.input3.name] ? 0 : 1"}}
+  name MaskMode
+  xpos 290
+  ypos 2440
+ }
