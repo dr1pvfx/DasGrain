@@ -244,12 +244,11 @@ def robust_measure(node, frames, samples, task, quality):
             (2 if invert else 1) if masked else 0,
         )
     nuke.tprint("DasGrain • No matching native reader. Analyzing with Python.")
-    # In 15, Node.sample can reuse the channel request left behind by a
-    # previous Write or CurveTool. Issue a one-pixel request on both inputs.
-    reader = node.node("ProbeRequest") if nuke.NUKE_VERSION_MAJOR == 15 else None
-    if reader:
-        scratch = reader["intensitydata"]
-        saved = scratch.toScript()
+    # Nuke 15 can cache a previous render's channel request. A one-pixel
+    # request also resets a previous Node.sample read failure on retry.
+    reader = node.node("ProbeRequest")
+    scratch = reader["intensitydata"]
+    saved = scratch.toScript()
     requests = [probe["temp_expr0"] for probe in (clean, grain)]
     previous = [knob.toScript() for knob in requests]
     channels = ("red", "green", "blue")
@@ -262,9 +261,11 @@ def robust_measure(node, frames, samples, task, quality):
             task.setProgress(int(i * 90 / len(frames)))
             # Nuke caches the first sample context until a knob changes.
             # Invalidate both leaf ops before explicitly sampling this frame.
+            if i == 0 and nuke.NUKE_VERSION_MAJOR != 15:
+                nuke.execute(reader, frame, frame)
             for knob in requests:
                 knob.setValue(f"({frame})")
-            if reader:
+            if nuke.NUKE_VERSION_MAJOR == 15:
                 nuke.execute(reader, frame, frame)
             pixels = [
                 point
@@ -295,14 +296,17 @@ def robust_measure(node, frames, samples, task, quality):
                     residual = grain.sample(channel, x, y, frame=frame)
                     if residual and math.isfinite(residual) and math.isfinite(level[k]):
                         data[k].append((level[k], residual, min(weight, 1.0)))
+            # Node.sample can return zeros and only flag a failed Read on
+            # the input tree. A masked frame with no support is otherwise valid.
+            if clean.treeHasError() or grain.treeHasError():
+                raise RuntimeError(f"Analysis input failed on frame {frame}.")
             if sum(map(len, data)) == initial and not masked:
                 raise ValueError(
                     f"No residual on frame {frame}. Check the plate and degrain or exclude this frame."
                 )
     finally:
-        if reader:
-            scratch.clearAnimated()
-            scratch.fromScript(saved)
+        scratch.clearAnimated()
+        scratch.fromScript(saved)
         for knob, value in zip(requests, previous):
             knob.fromScript(value)
     curves = []

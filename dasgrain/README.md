@@ -49,7 +49,7 @@ The sampled modes use deterministic jittered cells and reuse scanlines. They mea
 
 The fitter uses a signed logarithmic exposure axis, merges poorly supported bins, weights soft mattes and centers the signed residuals on a weighted median. A robust cap limits the influence of hot pixels and detail missed by the degrain. Quantized two-level variation has a separate fallback. The output stays in mean absolute deviation units. **Rising** pools downward steps by weight. **Measured** retains dips, including real highlight roll-off.
 
-Masks that miss the sampled pixels can leave too few measurements. Widen the matte, add frames or use Detailed. Invalid inputs, an empty fit, cancellation or an error keep the previous RGB curves. The button restores its private working knobs. Explicit frame sampling leaves the playhead alone. The Python fallback on Nuke 15 issues a one-pixel CurveTool request per selected frame to clear stale channel requests left by previous renders.
+Masks that miss the sampled pixels can leave too few measurements. Widen the matte, add frames or use Detailed. Invalid inputs, an empty fit, cancellation or an error keep the previous RGB curves. The button restores its private working knobs. Explicit frame sampling leaves the playhead alone. Python checks both input trees for read errors, including on masked frames. A one-pixel CurveTool request resets cached errors before a retry. Nuke 15 needs this on each selected frame to clear stale channel requests.
 
 ## Scatter and masks
 
@@ -63,7 +63,7 @@ Masks that miss the sampled pixels can leave too few measurements. Widen the mat
 
 Apple M5 Pro, two Nuke threads, synthetic inputs. Times describe this workload. Source reads, upstream processing, selected frames, hardware and other activity affect actual shots.
 
-**Analyze, milliseconds per click** at 1920 × 1080 with ten frames, 20 brightness bins and three spatial ramp channels. Median of six trials per method across two sessions, alternating order and clearing Nuke’s image cache. The test resets the curves and verifies the reader used, all three populated channels and identical serialized curves between Python and native runs of each sampled mode.
+**Analyze, milliseconds per click** at 1920 × 1080 with ten frames, 20 brightness bins and three spatial ramp channels. Median of six trials per method across two sessions, alternating order and clearing Nuke’s image cache. Timings predate the additional Python check for missing masked frames. The test resets the curves and verifies the reader used, all three populated channels and identical serialized curves between Python and native runs of each sampled mode.
 
 | Nuke | Engine | Quick | Balanced | Detailed |
 | --- | --- | ---: | ---: | ---: |
