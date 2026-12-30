@@ -242,6 +242,39 @@ def sampled_analysis():
         with patch.object(nuke, "execute", side_effect=RuntimeError("Read failure")):
             expect_failure(g, RuntimeError)
         assert scratch.toScript() == initial and not scratch.isAnimated()
+    # Exercise the embedded Python path even with an installed reader.
+    if not nuke.GUI:
+        with (
+            tempfile.TemporaryDirectory() as missing,
+            patch.dict(os.environ, BDE_DASGRAIN_NATIVE_DIR=missing),
+        ):
+            # A missing source frame must not be mistaken for an empty mask.
+            with tempfile.TemporaryDirectory() as work:
+                path = str(Path(work) / "plate.%04d.exr")
+                writer = nuke.nodes.Write(
+                    inputs=[plate],
+                    file=path,
+                    file_type="exr",
+                    raw=True,
+                    datatype="32 bit float",
+                )
+                nuke.execute(writer, 1, 2)
+                nuke.execute(writer, 4, 4)
+                nuke.delete(writer)
+                read = nuke.nodes.Read(
+                    file=path, first=1, last=4, origfirst=1, origlast=4, raw=True
+                )
+                g.setInput(1, read)
+                g["number_of_frames"].setValue(0)
+                g["additional_frames"].setValue("1-4")
+                expect_failure(g, RuntimeError)
+                assert nuke.frame() == 2
+                g["additional_frames"].setValue("1,2,4")
+                invoke(g)
+                assert luts(g) != saved
+                g.setInput(1, plate)
+                nuke.delete(read)
+            print("PASS missing masked frame rejected and retry")
     g.setInput(3, None)
     expect_failure(g)
     g["analysis_mask"].setValue("none")
